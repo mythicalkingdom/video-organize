@@ -15,7 +15,9 @@ import fixes
 import scan
 import settings
 from course_window import CourseWindow
+from import_window import ImportWindow
 from jellyfin import Jellyfin
+from movie_window import MovieWindow
 from runtime_window import RuntimeWindow
 from tk_style import (AMBER, BORDER, GREEN, MUTED, PRIMARY, RED, TEXT, ThinScrollbar,
                       apply_theme, enable_high_dpi, flat_button, pick_family, section)
@@ -178,6 +180,12 @@ class App:
         self.times_button = flat_button(bar, "Check running times...",
                                         lambda: RuntimeWindow(self, scrolled_tree), ui, primary=False)
         self.times_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.movie_button = flat_button(bar, "Import movies...", lambda: MovieWindow(self, scrolled_tree), ui,
+                                        primary=False)
+        self.movie_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.import_button = flat_button(bar, "Import TV...", lambda: ImportWindow(self, scrolled_tree), ui,
+                                         primary=False)
+        self.import_button.pack(side=tk.LEFT, padx=(8, 0))
         self.status = tk.Label(bar, bg="white", fg=MUTED, font=(ui, 11), anchor="w")
         self.status.pack(side=tk.LEFT, padx=12, fill=tk.X, expand=True)
         self.progress = ttk.Progressbar(bar, style="Red.Horizontal.TProgressbar",
@@ -515,6 +523,8 @@ class App:
         enable(self.undo_button, journal)
         enable(self.tell_button, self.renamed and settings.load()["api_key"])
         enable(self.scan_button, True)
+        enable(self.import_button, True)
+        enable(self.movie_button, True)
         enable(self.times_button, settings.load()["api_key"])
         enable(self.settings_button, True)
 
@@ -549,6 +559,11 @@ class App:
         if not last:
             return
         journal, renames, created = last
+        brought = fixes.imports(journal)
+        if brought:
+            if messagebox.askyesno("Undo", f"Undo the import of {len(brought)} file(s)?", parent=self.root):
+                self.run(lambda: fixes.undo(journal, self.log_change), self.undone)
+            return
         if created and not renames:
             if messagebox.askyesno("Undo", f"Remove the {len(created)} course file(s) written last?",
                                    parent=self.root):
@@ -563,7 +578,7 @@ class App:
             self.run(lambda: fixes.undo(journal, self.log_change), self.undone)
 
     def undone(self, done):
-        done = [r for r in done if scan.is_video(r[1])]
+        done = [r for r in done if scan.is_video(r[1] or r[0])]
         self.renamed += done
         self.say(f"{len(done)} rename(s) undone.", "done" if done else "warn")
         last = scan.latest_scan()

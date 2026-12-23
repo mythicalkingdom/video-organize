@@ -9,6 +9,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import courses  # noqa: E402
 import fixes  # noqa: E402
+import importer  # noqa: E402
+import movie_import  # noqa: E402
 import runtimes  # noqa: E402
 import scan  # noqa: E402
 
@@ -232,6 +234,69 @@ class FixTests(unittest.TestCase):
         self.assertEqual(judge(90, [150], [("a", [90]), ("b", [91])])[2], False)
         self.assertEqual(judge(90, [150], [("a", [130])])[1], None)
         self.assertEqual(judge(90, [], [])[0], "no running times to compare")
+
+    def test_import_names_and_numbers(self):
+        show = os.path.join(self.dir, "tv", "Show")
+        self.make("tv/Show/Season_02/The Show S02E03.mp4")
+        files = [self.make(f"new/{n}") for n in
+                 ("Disc_Title2.mkv", "Disc_Title10.mkv", "x S02E09 Finale - [dvd].mp4", "Y S02E03.mp4")]
+        items = importer.plan(importer.videos_in(os.path.join(self.dir, "new")), show, "tv", 2,
+                              importer.next_number(show, 2), "dvd")
+        got = {os.path.basename(i.source): (os.path.basename(i.target), bool(i.problem)) for i in items}
+        self.assertEqual(got["Disc_Title2.mkv"], ("The Show S02E04 - [dvd].mkv", False))
+        self.assertEqual(got["Disc_Title10.mkv"], ("The Show S02E05 - [dvd].mkv", False))
+        self.assertEqual(got[os.path.basename(files[2])], ("The Show S02E09 Finale - [dvd].mp4", False))
+        self.assertTrue(got["Y S02E03.mp4"][1])
+
+    def test_import_course_copy_move_and_undo(self):
+        course = os.path.join(self.dir, "gc", "Art (TGC1)")
+        video = self.make("new/TGC_1_Lect02_Art.m4v", "lecture")
+        self.make("new/TGC_1_Lect02_Art.nfo")
+        item, = importer.plan([video], course, "courses", 1, 1)
+        self.assertEqual(os.path.relpath(item.target, course), "Art (TGC1) S01E02.m4v")
+        for move in (False, True):
+            self.assertEqual(importer.run([item], move), [(video, item.target)])
+            self.assertEqual(os.path.exists(video), not move)
+            self.assertEqual(sorted(os.listdir(course)), ["Art (TGC1) S01E02.m4v", "Art (TGC1) S01E02.nfo"])
+            fixes.undo(fixes.last_journal()[0])
+            self.assertTrue(os.path.isfile(video))
+            self.assertFalse(os.path.exists(course))
+
+    def test_undo_keeps_a_copy_whose_original_is_gone(self):
+        video = self.make("new/a S01E01.mp4", "only")
+        item, = importer.plan([video], os.path.join(self.dir, "tv", "A"), "tv", 1, 1)
+        importer.run([item], False)
+        os.remove(video)
+        fixes.undo(fixes.last_journal()[0])
+        self.assertTrue(os.path.isfile(item.target))
+
+    def test_movie_guess_and_pick(self):
+        self.assertEqual(movie_import.guess("x/Blue_Steel (1934) - [dvd].mp4"), ("Blue Steel", 1934, "dvd"))
+        self.assertEqual(movie_import.guess("Anna Karenina 1948.mp4"), ("Anna Karenina", 1948, ""))
+        self.assertEqual(movie_import.guess("Blade Runner 2049.mkv"), ("Blade Runner 2049", None, ""))
+        old, new = movie_import.Film("Blue Steel", 1934, "1", minutes=55), movie_import.Film(
+            "Blue Steel", 1990, "2", minutes=102)
+        self.assertEqual(movie_import.pick("Blue Steel", None, 52, [old, new])[0], old)
+        self.assertEqual(movie_import.pick("Blue Steel", 1990, None, [old, new])[0], new)
+        self.assertIsNone(movie_import.pick("Blue Steel", None, None, [old, new])[0])
+        self.assertIsNone(movie_import.pick("Blue Steel", None, 150, [old])[0])
+        self.assertIsNone(movie_import.pick("Red Steel", None, 55, [old])[0])
+
+    def test_movie_import_folder_versions_and_undo(self):
+        library = os.path.join(self.dir, "movies", "Westerns")
+        os.makedirs(library)
+        film = movie_import.Film("Blue Steel", 1934, "53828")
+        video = self.make("new/blue.mp4")
+        (item, _), = movie_import.plan([(video, film, "dvd")], library)
+        folder = "Blue Steel (1934) [tmdbid-53828]"
+        self.assertEqual(os.path.relpath(item.target, library), f"{folder}/{folder} - [dvd].mp4")
+        importer.run([item], False)
+        (same, _), = movie_import.plan([(video, film, "dvd")], library)
+        (other, note), = movie_import.plan([(video, film, "1080p")], library)
+        self.assertTrue(same.problem)
+        self.assertEqual((other.problem, note), ("", "added as another version"))
+        fixes.undo(fixes.last_journal()[0])
+        self.assertEqual(os.listdir(library), [])
 
     def test_scan_without_jellyfin(self):
         files = [self.make("movies/Onemp4"), self.make("movies/Two.mp4"),

@@ -1,0 +1,260 @@
+"""The "Import" window: name new files and file them into a show or course."""
+
+import os
+import tkinter as tk
+from tkinter import filedialog, messagebox, simpledialog, ttk
+
+import fixes
+import importer
+import settings
+from tk_style import AMBER, MUTED, TEXT, flat_button, section
+
+NEW = "New show or course..."
+
+
+class ImportWindow(tk.Toplevel):
+    def __init__(self, app, scrolled_tree):
+        super().__init__(app.root, bg="white")
+        self.app, ui = app, app.ui
+        self.title("Import")
+        self.transient(app.root)
+        self.geometry("1100x700")
+        self.sources, self.numbers, self.items = [], {}, []
+        self.cfg = settings.load()
+        self.shows = importer.shows(self.cfg)
+
+        main = tk.Frame(self, bg="white")
+        main.pack(fill=tk.BOTH, expand=True, padx=15, pady=12)
+
+        def label(parent, text):
+            tk.Label(parent, text=text, bg="white", fg=TEXT, font=(ui, 11)).pack(side=tk.LEFT)
+
+        row = tk.Frame(main, bg="white")
+        row.pack(fill=tk.X, pady=(0, 6))
+        flat_button(row, "Add files...", self.add_files, ui, primary=False).pack(side=tk.LEFT)
+        flat_button(row, "Add folder...", self.add_folder, ui, primary=False).pack(side=tk.LEFT, padx=8)
+        flat_button(row, "Remove", self.remove, ui, primary=False).pack(side=tk.LEFT)
+        flat_button(row, "Move up", lambda: self.shift(-1), ui, primary=False).pack(side=tk.LEFT, padx=8)
+        flat_button(row, "Move down", lambda: self.shift(1), ui, primary=False).pack(side=tk.LEFT)
+        flat_button(row, "Set episode number...", self.set_number, ui, primary=False).pack(side=tk.LEFT, padx=8)
+
+        row = tk.Frame(main, bg="white")
+        row.pack(fill=tk.X, pady=(0, 6))
+        label(row, "Into")
+        self.show = ttk.Combobox(row, values=[NEW, *self.shows], state="readonly", width=48, height=20)
+        self.show.pack(side=tk.LEFT, padx=(8, 14))
+        self.show.bind("<<ComboboxSelected>>", self.pick_show)
+        label(row, "Season")
+        self.season = tk.StringVar(value="1")
+        ttk.Entry(row, textvariable=self.season, width=4).pack(side=tk.LEFT, padx=(8, 14))
+        label(row, "Start at")
+        self.start = tk.StringVar(value="1")
+        ttk.Entry(row, textvariable=self.start, width=4).pack(side=tk.LEFT, padx=(8, 14))
+        label(row, "Version label")
+        self.label = tk.StringVar()
+        ttk.Entry(row, textvariable=self.label, width=10).pack(side=tk.LEFT, padx=8)
+
+        buttons = tk.Frame(main, bg="white")
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        self.go_button = flat_button(buttons, "Import", self.go, ui)
+        self.go_button.pack(side=tk.LEFT)
+        self.move = tk.BooleanVar(value=False)
+        ttk.Checkbutton(buttons, text="Move (delete the originals once copied)", variable=self.move,
+                        command=self.refresh).pack(side=tk.LEFT, padx=12)
+        flat_button(buttons, "Close", self.close, ui, primary=False).pack(side=tk.RIGHT)
+        self.note = tk.Label(main, bg="white", fg=MUTED, font=(ui, 10), anchor="w", justify="left",
+                             wraplength=1060, height=3)
+        self.note.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+
+        outer, box = section(main, "Files, in episode order", ui, expand=True)
+        outer.pack(fill=tk.BOTH, expand=True)
+        self.tree = scrolled_tree(box, [("source", "File now", 330, True), ("episode", "Episode", 80, False),
+                                        ("target", "Will be", 450, True), ("problem", "Problem", 170, True)], ui)
+        self.tree.tag_configure("blocked", foreground=AMBER)
+        self.tree.bind("<<TreeviewSelect>>", self.show_full)
+        for var in (self.season, self.start, self.label):
+            var.trace_add("write", lambda *_: self.refresh())
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        self.refresh()
+
+    # ---- choosing files and the destination
+    def add(self, paths):
+        self.sources += [os.path.normpath(p) for p in paths if os.path.normpath(p) not in self.sources]
+        if paths:
+            cfg = settings.load()
+            cfg["import_folder"] = os.path.dirname(paths[0])
+            settings.save(cfg)
+        self.refresh()
+
+    def add_files(self):
+        self.add(list(filedialog.askopenfilenames(parent=self, initialdir=settings.load().get("import_folder"))))
+
+    def add_folder(self):
+        folder = filedialog.askdirectory(parent=self, mustexist=True,
+                                         initialdir=settings.load().get("import_folder"))
+        if folder:
+            self.add(importer.videos_in(folder))
+
+    def selected(self):
+        return [int(row) for row in self.tree.selection()]
+
+    def remove(self):
+        for index in sorted(self.selected(), reverse=True):
+            self.numbers.pop(self.sources.pop(index), None)
+        self.refresh()
+
+    def shift(self, step):
+        rows = self.selected()
+        order = rows if step < 0 else rows[::-1]
+        moved = []
+        for i in order:
+            j = i + step
+            if 0 <= j < len(self.sources) and j not in moved:
+                self.sources[i], self.sources[j] = self.sources[j], self.sources[i]
+                i = j
+            moved.append(i)
+        self.refresh()
+        self.tree.selection_set([str(i) for i in moved])
+
+    def set_number(self):
+        rows = self.selected()
+        if not rows:
+            return
+        first = simpledialog.askinteger("Episode number", "Episode number (further selected files follow on):",
+                                        parent=self, minvalue=0)
+        if first is not None:
+            for offset, i in enumerate(rows):
+                self.numbers[self.sources[i]] = first + offset
+            self.refresh()
+
+    def pick_show(self, _event=None):
+        if self.show.get() == NEW:
+            self.new_show()
+        if self.show.get() in self.shows:
+            folder, _ = self.shows[self.show.get()]
+            episodes = importer.existing(folder)[0]
+            season = max((s for s, _ in episodes), default=1)
+            self.season.set(str(season))
+            self.start.set(str(importer.next_number(folder, season)))
+        self.refresh()
+
+    def new_show(self):
+        roots = {f"{os.path.basename(r)}  ({kind})": (r, kind) for r, kind in settings.folders(self.cfg)
+                 if kind in ("tv", "courses")}
+        dialog = tk.Toplevel(self, bg="white")
+        dialog.title("New show or course")
+        dialog.transient(self)
+        ui = self.app.ui
+        frame = tk.Frame(dialog, bg="white")
+        frame.pack(padx=15, pady=12)
+        for line, text in enumerate(("In", "Folder name")):
+            tk.Label(frame, text=text, bg="white", fg=TEXT, font=(ui, 11)).grid(row=line, column=0, sticky="w")
+        where = ttk.Combobox(frame, values=list(roots), state="readonly", width=40)
+        where.grid(row=0, column=1, padx=8, pady=3)
+        if roots:
+            where.current(0)
+        name = tk.StringVar()
+        entry = ttk.Entry(frame, textvariable=name, width=43)
+        entry.grid(row=1, column=1, padx=8, pady=3)
+        tk.Label(frame, bg="white", fg=MUTED, font=(ui, 10), justify="left",
+                 text="For a course, end with its number, e.g. History of Art (TGC7100),\n"
+                      "so its details can be fetched afterwards.").grid(row=2, column=1, sticky="w", padx=8)
+
+        def done():
+            title = fixes.safe_name(name.get())
+            if title and where.get():
+                root, kind = roots[where.get()]
+                shown = f"{os.path.basename(root)}/{title}"
+                self.shows.setdefault(shown, (os.path.join(root, title), kind))
+                self.show.configure(values=[NEW, *self.shows])
+                self.show.set(shown)
+                dialog.destroy()
+
+        flat_button(frame, "OK", done, ui).grid(row=3, column=1, sticky="e", pady=(10, 0), padx=8)
+        entry.focus_set()
+        entry.bind("<Return>", lambda e: done())
+        dialog.wait_visibility()
+        dialog.grab_set()
+        self.show.set("")
+        self.wait_window(dialog)
+
+    # ---- preview and import
+    def refresh(self):
+        keep = self.tree.selection()
+        self.tree.delete(*self.tree.get_children())
+        self.items, message = [], ""
+        chosen = self.shows.get(self.show.get())
+        try:
+            season, start = int(self.season.get()), int(self.start.get())
+        except ValueError:
+            chosen, message = None, "Season and Start at must be numbers."
+        if chosen:
+            folder, kind = chosen
+            self.items = importer.plan(self.sources, folder, kind, season, start, self.label.get(), self.numbers)
+            for i, item in enumerate(self.items):
+                self.tree.insert("", "end", iid=str(i), values=(
+                    os.path.basename(item.source), f"S{item.season:02}E{item.episode:02}",
+                    os.path.relpath(item.target, os.path.dirname(folder)), item.problem),
+                    tags=("blocked",) if item.problem else ())
+        else:
+            for i, source in enumerate(self.sources):
+                self.tree.insert("", "end", iid=str(i), values=(os.path.basename(source), "", "", ""))
+        self.tree.selection_set([row for row in keep if self.tree.exists(row)])
+        ready = [i for i in self.items if not i.problem]
+        size = sum(os.path.getsize(i.source) for i in ready)
+        self.note.configure(text=message or ("Add files, then choose where they belong." if not self.items else
+                            f"{len(ready)} of {len(self.items)} files ready, {size / 1e9:.1f} GB. "
+                            "Check the order: numbers not found in a file name follow the list order."))
+        word = "Move" if self.move.get() else "Copy"
+        self.go_button.configure(text=f"{word} {len(ready)} file{'' if len(ready) == 1 else 's'}",
+                                 state="normal" if ready and not self.app.busy else "disabled")
+
+    def show_full(self, _event=None):
+        rows = self.selected()
+        if rows and self.items:
+            item = self.items[rows[0]]
+            self.note.configure(text=f"Now:  {item.source}\nWill be:  {item.target}\n{item.problem}")
+
+    def go(self):
+        ready, move = [i for i in self.items if not i.problem], self.move.get()
+        if not ready or not messagebox.askyesno(
+                "Import", f"{'Move' if move else 'Copy'} {len(ready)} file(s) into {self.show.get()}?",
+                parent=self):
+            return
+        kind = self.shows[self.show.get()][1]
+
+        def log(item, error):
+            name = os.path.basename(item.source)
+            self.app.events.put(("log", None, (f"Could not import {name}: {error}", "error") if error
+                                 else (f"{name}  ->  {os.path.basename(item.target)}", "done")))
+
+        def progress(text):
+            self.app.events.put(("progress", None, text))
+
+        def finish(done):
+            self.app.renamed += [(None, target) for _, target in done]
+            self.app.say(f"{len(done)} file(s) imported. Press Tell Jellyfin to have them picked up."
+                         + (" Then use Course NFO problems > Get course details."
+                            if kind == "courses" else ""), "done")
+            self.app.status.configure(text="Import finished.")
+            if not self.winfo_exists():
+                return
+            finished = {source for source, _ in done}
+            self.sources = [s for s in self.sources if s not in finished]
+            self.refresh()
+            self.note.configure(text=f"{len(done)} file(s) imported.")
+
+        self.app.run(lambda: importer.run(ready, move, log, progress), finish)
+        self.go_button.configure(state="disabled")
+        self.watch()
+
+    def watch(self):
+        if self.winfo_exists() and self.app.busy:
+            self.note.configure(text=self.app.status["text"])
+            self.after(300, self.watch)
+
+    def close(self):
+        if self.app.busy:
+            messagebox.showinfo("Still working", "Please wait for the current job to finish.", parent=self)
+        else:
+            self.destroy()

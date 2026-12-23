@@ -83,6 +83,23 @@ from Wikidata. Tick the rows you agree with and **Apply**; this re-identifies
 them in Jellyfin (files are not touched) and can be undone. Scan again before
 moving those movies.
 
+**Import movies** gives each new movie a folder of its own,
+`Title (Year) [tmdbid-N]`, in the library you pick. The film is found from the
+file name (and its length, if `ffprobe` is installed); check the **Film**
+column and double-click a row to choose another or type the name yourself. Add a
+**version label** for a second copy of a film you have. Copy, move, undo and
+**Tell Jellyfin** work as below.
+
+**Import TV** names new files and files them into a TV show or course:
+
+1. Add files or a folder, and choose the show or course (or make a new one).
+2. Episode numbers come from `S02E05`, `Episode 5` or (courses) `Lect05` in the
+   file name. Other files are numbered in list order, from **Start at**, which
+   begins after the last episode you have. Reorder or set numbers as needed.
+3. **Copy** keeps the originals. Tick **Move** to delete each one after its copy
+   has been checked. **Undo last apply** reverses an import.
+4. **Tell Jellyfin**. For a course, then use **Get course details**.
+
 Command line scan only: `python3 scan.py`
 
 ## Files it writes

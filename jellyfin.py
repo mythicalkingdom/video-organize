@@ -66,7 +66,10 @@ class Jellyfin:
         info = {"Name": name}
         if provider_ids:
             info["ProviderIds"] = provider_ids
-        return self.post("/Items/RemoteSearch/Movie", {"ItemId": item_id, "SearchInfo": info}, reply=True)
+        body = {"SearchInfo": info}
+        if item_id:
+            body["ItemId"] = item_id
+        return self.post("/Items/RemoteSearch/Movie", body, reply=True)
 
     def identify(self, item_id, result):
         """What Jellyfin's Identify does: match the item to this search result."""
@@ -86,7 +89,7 @@ class Jellyfin:
     def media_updated(self, renames):
         """Tell the server about (old, new) local paths."""
         updates = [{"Path": self.server_path(p), "UpdateType": kind}
-                   for old, new in renames for p, kind in ((old, "Deleted"), (new, "Created"))]
+                   for old, new in renames for p, kind in ((old, "Deleted"), (new, "Created")) if p]
         self.post("/Library/Media/Updated", {"Updates": updates})
 
     def snapshot(self, progress=print):

@@ -8,6 +8,7 @@ import datetime
 import json
 import os
 import re
+import shutil
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
@@ -440,10 +441,38 @@ def last_journal():
             [s["create"] for s in steps if "create" in s])
 
 
+def imports(journal):
+    """[(source, target)] of an import journal."""
+    return [(s["source"], s["imported"]) for s in _steps(journal) if "imported" in s]
+
+
+def _undo_import(step):
+    source, target = step["source"], step["imported"]
+    if not os.path.exists(target):
+        return
+    if step["move"]:
+        if os.path.exists(source):
+            raise OSError(0, "a file is back under the original name")
+        shutil.move(target, source)
+    elif os.path.isfile(source) and os.path.getsize(source) == os.path.getsize(target):
+        os.remove(target)
+    else:                               # the copy may be the only one left
+        raise OSError(0, "the original is gone or changed, so the copy is kept")
+
+
 def undo(journal, log=lambda change, error: None):
     """Put everything in the journal back. Returns the (new, old) moves done."""
     done, failed = [], False
     for step in reversed(_steps(journal)):
+        if "imported" in step:
+            try:
+                _undo_import(step)
+                done.append((step["imported"], None))
+                log(Change(step["imported"], step["source"]), "")
+            except OSError as failure:
+                failed = True
+                log(Change(step["imported"], step["source"]), failure.strerror or str(failure))
+            continue
         if "create" in step:
             try:
                 os.remove(step["create"])
