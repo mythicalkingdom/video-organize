@@ -35,6 +35,7 @@ class Change:
     note: str = ""              # why it should be looked at before applying
     year: str = ""              # release year of the film it was identified as
     tidy: bool = False          # remove the folder it leaves if that is then empty
+    marker: str = ""            # an empty file that must exist in the destination
     extras: list = field(default_factory=list)      # companion files: (old, new)
 
 
@@ -300,6 +301,21 @@ def plan_season_folders(paths):
     return changes
 
 
+# ---- stray files
+def plan_stray(paths):
+    """Move leftovers into a folder Jellyfin ignores, keeping their relative place."""
+    folder_list = settings.folders(settings.load())
+    folders, changes = Folders(), []
+    for old in paths:
+        root = next((r for r, _ in folder_list if old.startswith(r + os.sep)), None)
+        keep = os.path.splitext(old)[1].lower() in scan.SIDECAR_EXT      # from an older scan
+        if root and folders.has(old) and not keep:
+            new = os.path.join(root, scan.SET_ASIDE, os.path.relpath(old, root))
+            marker = os.path.join(root, scan.SET_ASIDE, ".ignore")      # tells Jellyfin to skip it
+            changes.append(Change(old, new, check(old, new, folders), marker=marker))
+    return changes
+
+
 # ---- one spelling of the show name
 def plan_show_names(paths):
     """Looks at every episode of the shows concerned, not only the flagged files."""
@@ -337,6 +353,7 @@ def plan_show_names(paths):
 
 
 FIXES = {
+    "stray": plan_stray,
     "show_name": plan_show_names,
     "season_folder": plan_season_folders,
     "episode_name": plan_episode_names,
@@ -369,9 +386,14 @@ def apply(changes, log=lambda change, error: None):
             if error:
                 raise OSError(0, error)
             parent = os.path.dirname(new)
-            if not os.path.isdir(parent):
-                record(mkdir=parent)
-                os.mkdir(parent)
+            missing = []
+            while not os.path.isdir(parent):
+                missing.append(parent)
+                parent = os.path.dirname(parent)
+            for folder in reversed(missing):
+                record(mkdir=folder)
+                os.mkdir(folder)
+            parent = os.path.dirname(new)
             record(old=old, new=new)
             os.rename(old, new)
             if old.lower() == new.lower() and os.path.basename(new) not in os.listdir(parent):
@@ -382,6 +404,9 @@ def apply(changes, log=lambda change, error: None):
             try:
                 move(change.old, change.new)
                 done.append((change.old, change.new))
+                if change.marker and not os.path.exists(change.marker):
+                    record(create=change.marker)
+                    open(change.marker, "x").close()
                 for old, new in change.extras:
                     move(old, new)
                 source = os.path.dirname(change.old)

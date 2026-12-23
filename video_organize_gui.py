@@ -16,11 +16,12 @@ import scan
 import settings
 from course_window import CourseWindow
 from jellyfin import Jellyfin
+from runtime_window import RuntimeWindow
 from tk_style import (AMBER, BORDER, GREEN, MUTED, PRIMARY, RED, TEXT, ThinScrollbar,
                       apply_theme, enable_high_dpi, flat_button, pick_family, section)
 
 ON, OFF = "\u2611", "\u2610"
-MOVES = ("loose_movie", "season_folder")        # fixes that change a file's folder
+MOVES = ("loose_movie", "season_folder", "stray")        # fixes that change a file's folder
 
 SHORT = {
     "no_dot": "Missing dot before extension",
@@ -174,6 +175,9 @@ class App:
         bar.pack(fill=tk.X, pady=(0, 8))
         self.scan_button = flat_button(bar, "Scan library", self.start_scan, ui)
         self.scan_button.pack(side=tk.LEFT)
+        self.times_button = flat_button(bar, "Check running times...",
+                                        lambda: RuntimeWindow(self, scrolled_tree), ui, primary=False)
+        self.times_button.pack(side=tk.LEFT, padx=(8, 0))
         self.status = tk.Label(bar, bg="white", fg=MUTED, font=(ui, 11), anchor="w")
         self.status.pack(side=tk.LEFT, padx=12, fill=tk.X, expand=True)
         self.progress = ttk.Progressbar(bar, style="Red.Horizontal.TProgressbar",
@@ -410,6 +414,9 @@ class App:
                 if self.code in MOVES:
                     new = os.path.basename(os.path.dirname(change.new))
                 note = change.problem or change.note
+                if self.code == "stray":
+                    size = os.path.getsize(change.old) if os.path.exists(change.old) else 0
+                    new = f"{scan.SET_ASIDE}  ({size / 1e9:.1f} GB)" if size >= 1e8 else scan.SET_ASIDE
                 if not matches(scan.display_path(change.old, folders), new, note):
                     continue
                 mark = "" if change.problem else ON if change.old in self.ticked else OFF
@@ -508,6 +515,7 @@ class App:
         enable(self.undo_button, journal)
         enable(self.tell_button, self.renamed and settings.load()["api_key"])
         enable(self.scan_button, True)
+        enable(self.times_button, settings.load()["api_key"])
         enable(self.settings_button, True)
 
     # ---- apply and undo
@@ -529,7 +537,8 @@ class App:
 
     def applied(self, result):
         journal, done = result
-        self.renamed += done
+        if self.code != "stray":            # Jellyfin does not list stray files
+            self.renamed += done
         fixed = {old for old, _ in done}
         self.issues[self.code] = [(p, d) for p, d in self.issues[self.code] if p not in fixed]
         self.say(f"{len(done)} file(s) changed.", "done" if done else "warn")
@@ -540,7 +549,7 @@ class App:
         if not last:
             return
         journal, renames, created = last
-        if created:
+        if created and not renames:
             if messagebox.askyesno("Undo", f"Remove the {len(created)} course file(s) written last?",
                                    parent=self.root):
                 self.run(lambda: fixes.undo(journal, self.log_change), self.undone)

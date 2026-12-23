@@ -19,10 +19,11 @@ from jellyfin import Jellyfin
 DATA_DIR = settings.DATA_DIR
 
 VIDEO_EXT = {".mp4", ".mkv", ".m4v", ".mpg", ".mpeg", ".avi", ".mov", ".webm", ".vob", ".ts", ".iso"}
-SIDECAR_EXT = {".nfo", ".srt", ".sub", ".idx", ".ass", ".jpg", ".jpeg", ".png", ".webp"}
+SIDECAR_EXT = {".nfo", ".srt", ".sub", ".idx", ".ass", ".jpg", ".jpeg", ".png", ".webp", ".pdf"}
 EXTRA_DIRS = {"extras", "featurettes", "trailers", "behind the scenes", "deleted scenes",
               "interviews", "shorts", "scenes", "samples", "backdrops", "theme-music"}
 
+SET_ASIDE = "_set_aside"      # where stray files are moved; never scanned
 NO_DOT = re.compile(r"[^./](mp4|mkv|m4v|mpg)$", re.I)
 EPISODE = re.compile(r"(?<![a-z0-9])S(\d{1,4}) ?E(\d{1,4})", re.I)
 SEASON_DIR = re.compile(r"^Season[ _](\d{1,4})$", re.I)
@@ -115,7 +116,7 @@ def walk(roots):
             raise ScanError(f"Could not read {error.filename}: {error.strerror}")
 
         for folder, dirs, files in os.walk(root, onerror=fail):
-            dirs.sort()
+            dirs[:] = sorted(d for d in dirs if d != SET_ASIDE)
             for name in sorted(files):
                 yield os.path.join(folder, name)
 
@@ -269,7 +270,7 @@ def find_issues(files, folder_list, snapshot=None, jf=None):
         if any(c in '"*:<>?|\\' for c in os.path.splitdrive(path)[1].replace(os.sep, "/")):
             add("bad_char", path)
         ext = os.path.splitext(path)[1].lower()
-        if not is_video(path) and ext not in SIDECAR_EXT and not re.fullmatch(r"\.old\d*", ext):
+        if not is_video(path) and ext not in SIDECAR_EXT and not re.search(r"\.nfo\.old\d*$", path, re.I):
             add("stray", path)
     return issues
 

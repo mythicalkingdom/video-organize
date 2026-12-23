@@ -1,7 +1,7 @@
 """Small Jellyfin API client.
 
 Everything reads, except media_updated() and refresh(), which ask the server to
-look at files again, and set_fields().
+look at files again, set_fields() and identify().
 """
 
 import json
@@ -53,12 +53,24 @@ class Jellyfin:
                 return prefix.rstrip("/") + "/" + rest.replace(os.sep, "/")
         return local_path
 
-    def post(self, path, body=None, **query):
+    def post(self, path, body=None, reply=False, **query):
         url = self.server + path + ("?" + urllib.parse.urlencode(query) if query else "")
         req = urllib.request.Request(
             url, data=json.dumps(body).encode() if body is not None else b"", method="POST",
             headers={"Authorization": f'MediaBrowser Token="{self.key}"', "Content-Type": "application/json"})
-        urllib.request.urlopen(req, timeout=60).close()
+        with urllib.request.urlopen(req, timeout=120) as answer:
+            return json.load(answer) if reply else None
+
+    def search_movie(self, item_id, name, provider_ids=None):
+        """Films Jellyfin's online search offers for a title. Changes nothing."""
+        info = {"Name": name}
+        if provider_ids:
+            info["ProviderIds"] = provider_ids
+        return self.post("/Items/RemoteSearch/Movie", {"ItemId": item_id, "SearchInfo": info}, reply=True)
+
+    def identify(self, item_id, result):
+        """What Jellyfin's Identify does: match the item to this search result."""
+        self.post(f"/Items/RemoteSearch/Apply/{item_id}", result, replaceAllImages="true")
 
     def refresh(self, item_id):
         """Ask the server to fill in anything it is missing for one item."""

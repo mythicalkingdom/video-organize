@@ -9,6 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import courses  # noqa: E402
 import fixes  # noqa: E402
+import runtimes  # noqa: E402
 import scan  # noqa: E402
 
 
@@ -206,6 +207,31 @@ class FixTests(unittest.TestCase):
         self.assertEqual(courses.update_jellyfin(Fake(), [folder], pause=0), 1)
         self.assertEqual(changed, {"e": {"Name": "Two", "Overview": "P", "ParentIndexNumber": 1,
                                          "IndexNumber": 2}})
+
+    def test_set_stray_aside_and_undo(self):
+        real = fixes.settings.load
+        fixes.settings.load = lambda: {"folders": [{"path": os.path.join(self.dir, "tv"), "kind": "tv"}]}
+        self.addCleanup(setattr, fixes.settings, "load", real)
+        old = self.make("tv/Show/Season_01/Show S01E01.bak", "keep")
+        root = os.path.join(self.dir, "tv")
+        guide = self.make("tv/Show/guide.PDF")
+        journal, done = fixes.apply(fixes.plan("stray", [old, guide]))
+        new = os.path.join(root, "_set_aside", "Show", "Season_01", "Show S01E01.bak")
+        self.assertEqual(done, [(old, new)])
+        self.assertTrue(os.path.isfile(os.path.join(root, "_set_aside", ".ignore")))
+        self.assertEqual(list(scan.walk([root])), [guide])
+        fixes.undo(journal)
+        self.assertTrue(os.path.isfile(old))
+        self.assertFalse(os.path.exists(os.path.join(root, "_set_aside")))
+
+    def test_running_time_verdicts(self):
+        judge = runtimes.judge
+        self.assertEqual(judge(51, [102], [("old", [55])]), ("wrong match", "old", True))
+        self.assertEqual(judge(100, [], [("old", [100])])[1:], ("old", True))
+        self.assertEqual(judge(100, [101], [("other", [100])])[1], None)
+        self.assertEqual(judge(90, [150], [("a", [90]), ("b", [91])])[2], False)
+        self.assertEqual(judge(90, [150], [("a", [130])])[1], None)
+        self.assertEqual(judge(90, [], [])[0], "no running times to compare")
 
     def test_scan_without_jellyfin(self):
         files = [self.make("movies/Onemp4"), self.make("movies/Two.mp4"),

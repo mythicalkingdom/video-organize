@@ -70,7 +70,18 @@ Automatic fixes so far:
   Jellyfin** sets each title and description from the NFO files. Avoid Jellyfin's
   "Replace all metadata" on these courses: it puts the file names back as titles.
 
+- **Stray files.** Moves leftovers (old copies, temporary files) into a
+  `_set_aside` folder in the same video folder. Nothing is deleted: empty that
+  folder yourself when you are sure. PDFs, such as course guidebooks, are kept.
+
 The other issues are listed for you to deal with.
+
+**Check running times** (needs Jellyfin) finds movies matched to the wrong film,
+such as a remake in place of the original: it compares each file's length with
+the matched film and with other films of the same title, using running times
+from Wikidata. Tick the rows you agree with and **Apply**; this re-identifies
+them in Jellyfin (files are not touched) and can be undone. Scan again before
+moving those movies.
 
 Command line scan only: `python3 scan.py`
 

@@ -88,7 +88,8 @@ class CourseWindow(tk.Toplevel):
         idle = not self.app.busy
         for button, on in ((self.find_button, True), (self.preview_button, self.tree.selection()),
                            (self.write_button, self.planned),
-                           (self.update_button, self.written and settings.load()["api_key"])):
+                           (self.update_button, (self.written or self.tree.selection())
+                            and settings.load()["api_key"])):
             button.configure(state="normal" if on and idle else "disabled")
         count = sum(map(len, self.planned.values()))
         self.write_button.configure(text=f"Write {count} files" if count else "Write files")
@@ -225,7 +226,7 @@ class CourseWindow(tk.Toplevel):
         self.run(lambda: courses.write(everything, log), finish)
 
     def update_jellyfin(self):
-        cfg, folders = settings.load(), list(self.written)
+        cfg, folders = settings.load(), sorted(set(self.written) | set(self.tree.selection()))
         self.show("Updating these courses in Jellyfin. This takes a minute or two ...")
 
         def finish(count):
