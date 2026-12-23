@@ -31,3 +31,7 @@ mkdir -p "$ROOT/dist"
 OUT="$ROOT/dist/video-organize_${VERSION}_all.deb"
 dpkg-deb --root-owner-group -Zxz --build "$STAGE" "$OUT" >/dev/null
 echo "built $OUT"
+# Keep the three newest versions here; older ones are removed.
+ls "$ROOT"/dist/video-organize_*_all.deb | sort -V | head -n -3 | while read -r old; do
+    rm -- "$old"; echo "removed old $(basename "$old")"
+done
