@@ -112,6 +112,22 @@ column and double-click a row to choose another or type the name yourself. Add a
    has been checked. **Undo last apply** reverses an import.
 4. **Tell Jellyfin**. For a course, then use **Get course details**.
 
+The icon is `icons/video_organize.svg`; `tools/mkicons.py` rebuilds the sizes.
+
+## Installing and building packages
+
+The version is in `version.py`. Both builds write to `dist/`.
+
+- **Debian/Ubuntu:** `packaging/build_deb.sh`, then
+  `sudo apt install ./dist/video-organize_<version>_all.deb`. It adds a menu
+  entry and the `video-organize` command.
+- **Windows:** `packaging/win/build-win.sh installer` (on Linux, needs wine and
+  Inno Setup) makes `dist/installer/VideoOrganize_setup.exe`. Python is not
+  needed on the Windows computer. `ffprobe` (from FFmpeg) is optional.
+
+On Windows, set the folder mapping in Settings to the share as Windows sees it,
+for example `/media/sdb2/ => Z:\`.
+
 Command line scan only: `python3 scan.py`
 
 ## Files it writes
@@ -129,3 +145,8 @@ Command line scan only: `python3 scan.py`
 - Fix: in `fixes.py`, write a function from a path to the corrected path and add
   it to `FIXES` under the check's code. Preview, apply and undo then work.
 - Tests: `python3 -m unittest discover tests`
+
+## License
+
+Video Organize is free software under the GNU General Public License, version 3
+or (at your option) any later version. See `LICENSE`. There is no warranty.

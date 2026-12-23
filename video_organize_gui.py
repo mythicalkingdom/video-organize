@@ -22,6 +22,7 @@ from movie_window import MovieWindow
 from runtime_window import RuntimeWindow
 from tk_style import (AMBER, BORDER, GREEN, MUTED, PRIMARY, RED, TEXT, ThinScrollbar,
                       apply_theme, enable_high_dpi, flat_button, pick_family, section)
+from version import __version__
 
 ON, OFF = "\u2611", "\u2610"
 MOVES = ("loose_movie", "season_folder", "stray")        # fixes that change a file's folder
@@ -151,7 +152,8 @@ class App:
         self.ui = ui = pick_family(root, "Segoe UI", "Noto Sans", "DejaVu Sans",
                                    fallback=tkfont.nametofont("TkDefaultFont").actual("family"))
         apply_theme(ui)
-        root.title("Video Organize")
+        root.title(f"Video Organize {__version__}")
+        self.set_icon()
         root.configure(bg="white")
         root.geometry("1200x800")
         root.minsize(900, 600)
@@ -262,6 +264,16 @@ class App:
 
         self.load_last_scan()
         self.root.after(100, self.poll)
+
+    def set_icon(self):
+        """For the window and task bar; dialogs inherit it."""
+        folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icons")
+        try:
+            self.icons = [tk.PhotoImage(file=os.path.join(folder, f"video_organize-{size}.png"))
+                          for size in (256, 64, 48, 32, 16)]
+            self.root.iconphoto(True, *self.icons)
+        except tk.TclError:
+            pass                    # the icon is only decoration
 
     # ---- log and background work
     def say(self, text, tag=""):

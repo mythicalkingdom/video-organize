@@ -43,13 +43,14 @@ class Jellyfin:
         server_path = server_path.translate(SMB_CHARS)
         for prefix, local in self.path_map.items():
             if server_path.startswith(prefix):
-                return os.path.normpath(local + server_path[len(prefix):])
+                return os.path.normpath(os.path.join(local, server_path[len(prefix):].lstrip("/")))
         return os.path.normpath(server_path)
 
     def server_path(self, local_path):
         for prefix, local in self.path_map.items():
-            if local_path.startswith(os.path.normpath(local) + os.sep):
-                rest = local_path[len(os.path.normpath(local)) + 1:]
+            base = os.path.join(os.path.normpath(local), "")     # also right for a drive root
+            if local_path.startswith(base):
+                rest = local_path[len(base):]
                 return prefix.rstrip("/") + "/" + rest.replace(os.sep, "/")
         return local_path
 

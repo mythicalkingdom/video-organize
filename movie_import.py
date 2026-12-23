@@ -79,7 +79,8 @@ def file_minutes(path):
         return None
     try:
         out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                              "-of", "default=nw=1:nk=1", path], capture_output=True, text=True, timeout=120)
+                              "-of", "default=nw=1:nk=1", path], capture_output=True, text=True, timeout=120,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))     # Windows
         return float(out.stdout.strip()) / 60
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None

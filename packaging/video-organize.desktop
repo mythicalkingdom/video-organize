@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Video Organize
+Comment=Tidy a video library: check, rename, move and import
+Exec=video-organize
+Icon=video-organize
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=video;jellyfin;rename;movies;tv;library;
+StartupWMClass=Videoorganize

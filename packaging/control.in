@@ -1,0 +1,15 @@
+Package: video-organize
+Version: @VERSION@
+Section: video
+Priority: optional
+Architecture: all
+Depends: python3 (>= 3.11), python3-tk
+Recommends: ffmpeg, xdg-utils
+Installed-Size: @SIZE@
+Maintainer: Local build <noreply@localhost>
+Description: tidy a video library used with Jellyfin
+ Scans movie, TV and course folders, compares them with a Jellyfin server,
+ and previews renames and moves before applying them, with undo. Also imports
+ new videos and fetches course details.
+ .
+ ffmpeg (for ffprobe) is optional: movie import uses it to read file lengths.

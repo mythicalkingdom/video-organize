@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="48" fill="#9b3d3d"/>
+  <!-- a folder: slate-blue tab and back, white front -->
+  <path d="M30 70 q0-14 14-14 h58 q8 0 13 6 l12 14 h85 q14 0 14 14 v56 H30 Z" fill="#3d5a8a"/>
+  <rect x="30" y="94" width="196" height="100" rx="14" fill="#ffffff"/>
+  <path d="M108 116 L108 172 L156 144 Z" fill="#9b3d3d" stroke="#9b3d3d" stroke-width="6" stroke-linejoin="round"/>
+  <!-- timeline, as in the other video apps -->
+  <rect x="34" y="216" width="188" height="10" rx="5" fill="#ffffff" opacity="0.9"/>
+</svg>

@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import courses  # noqa: E402
 import fixes  # noqa: E402
 import importer  # noqa: E402
+from jellyfin import Jellyfin  # noqa: E402
 import movie_import  # noqa: E402
 import review  # noqa: E402
 import runtimes  # noqa: E402
@@ -355,6 +356,14 @@ class FixTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(tv, "Show", "Season_01", "Show S01E01.mp4")))
         fixes.undo(journal)
         self.assertTrue(all(os.path.isfile(f) for f in files))
+
+    def test_folder_mapping_both_ways(self):
+        root = os.path.abspath(os.sep)          # "/" here, a drive root on Windows
+        for local in (root, os.path.join(root, "share"), os.path.join(root, "share", "")):
+            jf = Jellyfin({"server": "http://x", "api_key": "", "path_map": {"/media/sdb2/": local}})
+            here = os.path.join(local, "movies", "a.mp4")
+            self.assertEqual(jf.local_path("/media/sdb2/movies/a.mp4"), os.path.normpath(here))
+            self.assertEqual(jf.server_path(os.path.normpath(here)), "/media/sdb2/movies/a.mp4")
 
     def test_scan_without_jellyfin(self):
         files = [self.make("movies/Onemp4"), self.make("movies/Two.mp4"),
