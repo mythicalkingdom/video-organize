@@ -1,6 +1,8 @@
 """python3 -m unittest discover tests"""
 
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,6 +13,7 @@ import courses  # noqa: E402
 import fixes  # noqa: E402
 import importer  # noqa: E402
 import nfo
+import permissions  # noqa: E402
 from jellyfin import Jellyfin  # noqa: E402
 import movie_import  # noqa: E402
 import review  # noqa: E402
@@ -493,6 +496,63 @@ class FixTests(unittest.TestCase):
         self.assertEqual([i.number for i in items], ["S01E02", "S01E03-E04", "S01E05-E06", "S01E07"])
         self.assertEqual([bool(i.problem) for i in items], [True, False, False, False])
         self.assertEqual(os.path.basename(items[1].target), "Show S01E03-E04 Finale.mkv")
+
+    def test_import_keeps_a_companion_already_there(self):
+        source = self.make("new/Film.mp4")
+        nfo_file, subtitle = self.make("new/Film.nfo"), self.make("new/Film.srt")
+        target = os.path.join(self.dir, "movies", "Film", "Film - [3D].mp4")
+        old = self.make("movies/Film/Film - [3D].nfo")
+        with open(old, "w") as f:
+            f.write("old")
+        item = importer.Item(source, target=target, extras=[(nfo_file, target[:-4] + ".nfo"),
+                                                            (subtitle, target[:-4] + ".srt")])
+        errors = []
+        fixes.JOURNAL_DIR, saved = os.path.join(self.dir, "journal"), fixes.JOURNAL_DIR
+        try:
+            done = importer.run([item], True, lambda item, error: errors.append(error))
+        finally:
+            fixes.JOURNAL_DIR = saved
+        self.assertEqual((errors, done), ([""], [(source, target)]))
+        self.assertEqual(item.kept, [(nfo_file, old)])
+        self.assertTrue(os.path.exists(nfo_file) and os.path.exists(target[:-4] + ".srt"))
+        with open(old) as f:
+            self.assertEqual(f.read(), "old")
+
+    @unittest.skipUnless(permissions.SUPPORTED, "needs owners and modes")
+    def test_permissions(self):
+        root = os.path.join(self.dir, "lib")
+        good, hidden = self.make("lib/a/good.mp4"), self.make("lib/a/hidden.mp4")
+        inside, nfo_file = self.make("lib/closed/inside.mp4"), self.make("lib/a/good.nfo")
+        closed, folder = os.path.dirname(inside), os.path.dirname(good)
+        for path, mode in ((root, 0o755), (folder, 0o755), (good, 0o644), (hidden, 0o600),
+                           (nfo_file, 0o644), (closed, 0o700), (inside, 0o644)):
+            os.chmod(path, mode)
+        other = permissions.Account("other", 54321, {54321})
+
+        def found(write=False):
+            return {p.path: p.text for p in permissions.check([root], other, write) if not p.above}
+
+        self.assertEqual(found(), {hidden: "cannot read", closed: "cannot open, list"})
+        self.assertEqual(found(write=True)[nfo_file], "cannot change")
+        self.assertIn("cannot write in", found(write=True)[folder])
+        self.assertEqual(found(write=True)[root], "cannot write in")
+        commands = permissions.suggestions(permissions.check([root], other), [root], other)
+        self.assertIn(f"sudo setfacl -R -m u:other:rX {root}", commands)
+        if shutil.which("setfacl"):         # an access list opens what the mode does not
+            subprocess.run(["setfacl", "-m", "u:54321:r", hidden], check=True)
+            subprocess.run(["setfacl", "-m", "u:54321:rx", closed], check=True)
+            self.assertEqual(found(), {})
+            subprocess.run(["setfacl", "-m", "m::0", hidden], check=True)
+            self.assertEqual(found(), {hidden: "cannot read"})
+        os.chmod(closed, 0o755)
+        owner = permissions.Account("me", os.getuid(), {os.getgid()})
+        self.assertEqual([p for p in permissions.check([root], owner, True) if not p.above], [])
+
+    def test_network_mounts(self):
+        table = self.make("mounts")
+        with open(table, "w") as f:
+            f.write("/dev/sda / ext4 rw 0 0\n//server/tv /media/tv cifs rw 0 0\n")
+        self.assertEqual(permissions.network_mounts(["/media/tv/x", "/home"], table), ["/media/tv/x"])
 
     def test_write_nfo_files(self):
         root = os.path.join(self.dir, "tv")

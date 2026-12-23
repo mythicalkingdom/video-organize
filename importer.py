@@ -23,6 +23,7 @@ class Item:
     problem: str = ""
     extras: list = field(default_factory=list)      # companion files: (source, target)
     last: int = 0                                   # last episode, when the file holds several
+    kept: list = field(default_factory=list)        # companions left behind: (source, target)
 
     @property
     def number(self):
@@ -191,6 +192,9 @@ def run(items, move, log=lambda item, error: None, progress=lambda text: None):
                     os.mkdir(folder)
                 for source, target in [(item.source, item.target)] + item.extras:
                     if os.path.exists(target):
+                        if source != item.source:   # keep the one already there
+                            item.kept.append((source, target))
+                            continue
                         raise OSError(0, "new name is taken")
                     record(imported=target, source=source, move=move)
                     transfer(source, target, move)

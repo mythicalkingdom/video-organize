@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
 import fixes
+import permissions
 import review
 import scan
 import settings
@@ -20,6 +21,7 @@ from import_window import ImportWindow
 from jellyfin import Jellyfin
 from movie_window import MovieWindow
 from nfo_window import NfoWindow
+from permission_window import PermissionWindow
 from runtime_window import RuntimeWindow
 from tag_window import TagWindow
 from ticks import bind_ticks
@@ -184,6 +186,9 @@ class App:
         flat_button(head, "Close", self.close, ui).pack(side=tk.RIGHT)
         self.settings_button = flat_button(head, "Settings", lambda: SettingsDialog(self), ui, primary=False)
         self.settings_button.pack(side=tk.RIGHT, padx=8)
+        if permissions.SUPPORTED:          # Windows has no owners and modes to check
+            flat_button(head, "Check permissions...", lambda: PermissionWindow(self, scrolled_tree), ui,
+                        primary=False).pack(side=tk.RIGHT)
 
         bar = tk.Frame(main, bg="white")
         bar.pack(fill=tk.X, pady=(0, 8))
@@ -204,9 +209,11 @@ class App:
         self.nfo_button = flat_button(bar, "Write NFO files...", lambda: NfoWindow(self, scrolled_tree), ui,
                                       primary=False)
         self.nfo_button.pack(side=tk.LEFT, padx=(8, 0))
-        self.status = tk.Label(bar, bg="white", fg=MUTED, font=(ui, 11), anchor="w")
-        self.status.pack(side=tk.LEFT, padx=12, fill=tk.X, expand=True)
-        self.progress = ttk.Progressbar(bar, style="Red.Horizontal.TProgressbar",
+        line = tk.Frame(main, bg="white")
+        line.pack(fill=tk.X, pady=(0, 6))
+        self.status = tk.Label(line, bg="white", fg=MUTED, font=(ui, 11), anchor="w")
+        self.status.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.progress = ttk.Progressbar(line, style="Red.Horizontal.TProgressbar",
                                         mode="indeterminate", length=180)
 
         # Log first from the bottom, so it keeps its height when the window shrinks.

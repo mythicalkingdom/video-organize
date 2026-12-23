@@ -95,6 +95,23 @@ different labels (`[dvd]`, `[720p]`, `3D`) or part numbers are not listed.
 
 The other issues are listed for you to deal with.
 
+## Checking permissions
+
+Jellyfin can only play what its user is allowed to read. **Check permissions...**
+lists the files and folders that user cannot get at, with their owner, group and
+mode, and suggests `setfacl` commands. It changes nothing and runs nothing.
+
+It has to run on the computer that runs Jellyfin (Linux or macOS): a network
+share does not show the server's real permissions. On a server without a
+desktop, copy `permissions.py` to it (no other file is needed) and run:
+
+    sudo python3 permissions.py /srv/media/movies /srv/media/tv
+
+`sudo` lets it look inside folders your own account cannot. `--user NAME` names
+the user Jellyfin runs as (default `jellyfin`); `--write` also checks what
+writing NFO files needs. For Jellyfin in a container, give the user number it
+runs as, and the folders as they are on the host.
+
 ## Writing NFO files
 
 **Write NFO files...** lists the movies, shows, seasons and episodes that have no

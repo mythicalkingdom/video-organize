@@ -244,6 +244,9 @@ class ImportWindow(tk.Toplevel):
             name = os.path.basename(item.source)
             self.app.events.put(("log", None, (f"Could not import {name}: {error}", "error") if error
                                  else (f"{name}  ->  {os.path.basename(item.target)}", "done")))
+            for source, target in item.kept:
+                self.app.events.put(("log", None, (
+                    f"Left behind {source}: {os.path.basename(target)} is already there.", "warn")))
 
         def progress(text):
             self.app.events.put(("progress", None, text))
