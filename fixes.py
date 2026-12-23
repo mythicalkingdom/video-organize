@@ -246,6 +246,69 @@ def plan_movie_folders(paths):
     return changes
 
 
+# ---- versions of one movie
+def plan_versions(paths):
+    """Bring the versions of each movie together in one folder, named as Jellyfin wants."""
+    known, folders = jellyfin_items(), Folders()
+    movies = defaultdict(list)
+    years = defaultdict(set)            # title -> release years Jellyfin has for it
+    for item in known.values():
+        if item.get("ProductionYear"):
+            years[tuple(scan.words(item["Name"]))].add(item["ProductionYear"])
+    for path in paths:
+        if path in known and folders.has(path):
+            movies[known[path]["Id"] if not (known[path].get("ProviderIds") or {}).get("Tmdb")
+                   else known[path]["ProviderIds"]["Tmdb"]].append(path)
+    changes, targets = [], set()
+    for copies in movies.values():
+        if len(copies) < 2:
+            continue
+
+        def own_folder(path):
+            """Whether this copy already has a folder for just this movie."""
+            name = re.sub(r"\[[^\]]*\]", "", os.path.basename(os.path.dirname(path)))
+            return scan.words(name) == scan.words(known[path]["Name"])
+
+        # Prefer a copy outside the 3D libraries, then one that has its folder already.
+        best = min(copies, key=lambda p: (bool(scan.THREE_D.search(os.path.dirname(p))), not own_folder(p), p))
+        home = os.path.dirname(best)
+        if not own_folder(best):
+            home = os.path.join(home, movie_target(best, known[best])[0])
+        for old in sorted(copies):
+            parent, filename = os.path.split(old)
+            stem, ext = os.path.splitext(filename)
+            _, label, _, note = movie_target(old, known[old])
+            # A remake is easy to pick by mistake when the file name has no year.
+            if not scan.YEAR.search(stem) and len(years[tuple(scan.words(known[old]["Name"]))]) > 1:
+                note = ", ".join(filter(None, [note, "title has two years"]))
+            # A 3D library's name may say which kind of 3D the file name leaves out.
+            library = os.path.basename(os.path.dirname(parent) if own_folder(old) else parent)
+            if scan.THREE_D.search(library):
+                have = set(re.findall(r"[a-z0-9]+", label.lower()))
+                label = " ".join([label] + [w for w in BARE_FORMAT.findall(library) if w.lower() not in have]).strip()
+            name = os.path.basename(home)
+            new = os.path.join(home, (f"{name} - [{label}]" if label else name) + ext.lower())
+            if new == old:
+                targets.add(new.lower())
+                continue
+            change = Change(old, new, note=note, tidy=own_folder(old) and parent != home)
+            if PART.search(stem):
+                change.problem = "one of several parts: move by hand"
+            elif EXTRA.search(stem):
+                change.problem = "looks like a trailer or extra: move by hand"
+            elif not ext:
+                change.problem = "add the missing dot first"
+            else:
+                change.problem = check(old, new, folders)
+            if not change.problem and new.lower() in targets:
+                change.problem = "another file would get the same name"
+            targets.add(new.lower())
+            change.extras = [(os.path.join(parent, n), os.path.join(home, os.path.splitext(os.path.basename(new))[0] + rest))
+                             for n, rest in companions(old, folders)]
+            changes.append(change)
+    return changes
+
+
 # ---- episode files without SxxEyy
 NUMBERED = re.compile(r"(?<![a-z0-9])Episode[ _.]*(\d{1,3})(?![0-9])", re.I)
 LECTURE = re.compile(r"(?<![a-z0-9])Lect(?:ure)?[ _.]*(\d{1,3})(?![0-9])", re.I)
@@ -439,13 +502,30 @@ def still_stray(path):
     return not os.path.islink(path) and os.path.isfile(path) and scan.is_stray(path)
 
 
+def still_copy(path):
+    """A video that is still there, so one of the copies can be removed."""
+    return not os.path.islink(path) and os.path.isfile(path) and scan.is_video(path)
+
+
+def plan_copies(paths):
+    """Set copies of a video aside, each with its NFO, subtitles and pictures."""
+    folders, changes = Folders(), plan_stray(paths)
+    for change in changes:
+        parent, target = os.path.dirname(change.old), os.path.dirname(change.new)
+        change.extras = [(os.path.join(parent, name), os.path.join(target, name))
+                         for name, _ in companions(change.old, folders)]
+    return changes
+
+
 def still_empty(path):
     """A folder with no file anywhere inside it."""
     return (os.path.isdir(path) and not os.path.islink(path)
             and not any(files for _, _, files in os.walk(path)))
 
 
-REMOVABLE = {"broken": still_broken, "stray": still_stray, "empty_folder": still_empty}      # check code -> may it still go?
+COPIES = ("duplicate", "duplicate_episode")     # their NFO, subtitles and pictures go with them
+REMOVABLE = {"broken": still_broken, "stray": still_stray, "empty_folder": still_empty,
+             "duplicate": still_copy, "duplicate_episode": still_copy}      # check code -> may it still go?
 
 
 def delete(code, paths, log=lambda path, error: None):
@@ -457,12 +537,19 @@ def delete(code, paths, log=lambda path, error: None):
             error = "it is gone, or is no longer what the scan found"
         else:
             try:
+                extras = companions(path, Folders()) if code in COPIES else []
                 if os.path.isdir(path):
                     for folder, _, _ in os.walk(path, topdown=False):
                         os.rmdir(folder)        # refuses anything that is not empty
                 else:
                     os.remove(path)
                 deleted.append(path)
+                for name, _ in extras:
+                    extra = os.path.join(os.path.dirname(path), name)
+                    if os.path.isdir(extra) and not os.path.islink(extra):
+                        shutil.rmtree(extra)        # Jellyfin's .trickplay pictures
+                    else:
+                        os.remove(extra)
             except OSError as failure:
                 error = failure.strerror
         log(path, error)
@@ -508,6 +595,7 @@ FIXES = {
     "episode_name": plan_episode_names,
     "no_dot": plan_dots,
     "loose_movie": plan_movie_folders,
+    "versions": plan_versions,
 }
 
 

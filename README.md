@@ -91,6 +91,15 @@ Automatic fixes so far:
 
 **Same episode twice** lists episodes you have more than once. Copies with
 different labels (`[dvd]`, `[720p]`, `3D`) or part numbers are not listed.
+**Same movie twice** and **Same episode twice** show each copy's size, length
+and resolution (with FFmpeg installed), so you can decide which to keep.
+To remove a copy, click it (Ctrl or Shift for more) and use **Move to set
+aside** or **Delete...**. Its NFO, subtitles and pictures go with it, and you
+are warned if no other copy would be left.
+**Versions kept apart** lists copies of one movie that differ by label or are 2D
+and 3D: ticking them moves them into one folder, where Jellyfin offers them as
+versions of a single movie.
+
 **Empty folder** lists folders with nothing in them; select and **Delete...**.
 
 The other issues are listed for you to deal with.
@@ -166,7 +175,11 @@ column and double-click a row to choose another or type the name yourself. Add a
 
 **Import TV** names new files and files them into a TV show or course:
 
-1. Add files or a folder, and choose the show or course (or make a new one).
+1. Add files or a folder. The show named at the start of the file names is
+   chosen for you; check it, or choose another (or make a new one). Banner words
+   such as "online for free" are dropped from titles. For TV shows, standard
+   episode titles come from [TVmaze](https://www.tvmaze.com) (CC BY-SA); only
+   the show's name is sent, and the box turns this off.
    A file holding several episodes is recognised from `S01E01-E02` (or
    `S01E01E02`); otherwise select it and use **Episodes in file...**.
 2. Episode numbers come from `S02E05`, `Episode 5` or (courses) `Lect05` in the

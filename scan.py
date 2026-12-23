@@ -49,7 +49,8 @@ CHECKS = [
     ("unidentified", "Movie or series with no online ID (not identified)"),
     ("title_differs", "File name and Jellyfin title look different (check identification)"),
     ("year_differs", "Year in file name differs from Jellyfin"),
-    ("duplicate", "Same movie (both 2D or both 3D) identified more than once"),
+    ("duplicate", "Same movie more than once, with nothing to tell the copies apart"),
+    ("versions", "Versions of one movie kept apart (different labels, or 2D and 3D)"),
     ("loose_movie", "Movie shares a folder with other movies"),
     ("episode_name", "Episode file name has no SxxEyy"),
     ("season_folder", "Episode season does not match its folder"),
@@ -199,6 +200,35 @@ def empty_folders(folder_list):
     return found
 
 
+def compare_copies(paths):
+    """Sort the files of one movie into ({duplicate: the others like it}, {version: the others}).
+
+    Copies are duplicates when nothing tells them apart: the same label or one without,
+    both 2D or both 3D, and the same part. The rest are versions, listed unless they
+    already sit together under their folder's name, as Jellyfin wants them.
+    """
+    import fixes            # imports this module
+
+    def marks(path):
+        stem = os.path.splitext(os.path.basename(path))[0]
+        part = fixes.PART.search(stem)
+        return (bool(THREE_D.search(path)), part[0].lower() if part else "",
+                frozenset(re.findall(r"[a-z0-9]+", fixes.split_format(stem)[1].lower())))
+
+    def alike(a, b):
+        a, b = marks(a), marks(b)
+        return a[:2] == b[:2] and (a[2] == b[2] or not a[2] or not b[2])
+
+    same = {p: [q for q in paths if q != p and alike(p, q)] for p in paths}
+    duplicates = {p: others for p, others in same.items() if others}
+    rest = [p for p in paths if p not in duplicates and not marks(p)[1]]    # parts are not versions
+    folders = {os.path.dirname(p) for p in rest}
+    named = all(os.path.basename(p).lower().startswith(os.path.basename(os.path.dirname(p)).lower()) for p in rest)
+    if len(rest) < 2 or (len(folders) == 1 and named):
+        return duplicates, {}
+    return duplicates, {p: [q for q in rest if q != p] for p in rest}
+
+
 def is_extra(path):
     return any(part.lower() in EXTRA_DIRS for part in path.split(os.sep)[:-1])
 
@@ -273,8 +303,7 @@ def find_issues(files, folder_list, snapshot=None, jf=None):
         stem = os.path.basename(path)
         if item["Type"] == "Movie":
             stem = os.path.splitext(stem)[0]
-            # A 3D copy beside a 2D copy is intended, so they are counted apart.
-            movies_by_id[real.get("Tmdb") or real.get("Imdb"), bool(THREE_D.search(path))].add(path)
+            movies_by_id[real.get("Tmdb") or real.get("Imdb")].add(path)
         year = YEAR.search(stem)
         if year and item.get("ProductionYear") and abs(int(year[1]) - item["ProductionYear"]) > 1:
             add("year_differs", path, f"Jellyfin: {item['Name']} ({item['ProductionYear']})")
@@ -283,10 +312,10 @@ def find_issues(files, folder_list, snapshot=None, jf=None):
             add("title_differs", path, f"Jellyfin: {item['Name']} ({item.get('ProductionYear') or '?'})")
 
     for same in movies_by_id.values():
-        if len(same) > 1:
-            for path in sorted(same):
-                others = sorted(display_path(p, folder_list) for p in same if p != path)
-                add("duplicate", path, "also: " + "; ".join(others))
+        for code, group in zip(("duplicate", "versions"), compare_copies(same)):
+            for path in sorted(group):
+                others = sorted(display_path(p, folder_list) for p in group[path])
+                add(code, path, "also: " + "; ".join(others))
 
     # One folder per movie
     by_folder = defaultdict(list)

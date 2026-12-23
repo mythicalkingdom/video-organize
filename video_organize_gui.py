@@ -5,6 +5,7 @@ import os
 import platform
 import queue
 import subprocess
+import concurrent.futures
 import threading
 import tkinter as tk
 from collections import Counter, defaultdict
@@ -13,6 +14,7 @@ from tkinter import font as tkfont
 
 import fixes
 import permissions
+import mediainfo
 import review
 import scan
 import settings
@@ -32,7 +34,8 @@ from version import __version__
 ON, OFF = "\u2611", "\u2610"
 # Renaming to Jellyfin's name is only right if Jellyfin has the right film.
 MATCHED = ("title_differs", "year_differs")
-MOVES = ("loose_movie", "season_folder", "stray")        # fixes that change a file's folder
+COMPARE = ("duplicate", "duplicate_episode")        # lists shown with size, length and resolution
+MOVES = ("loose_movie", "season_folder", "stray", "versions")        # fixes that change a file's folder
 
 SHORT = {
     "broken": "Broken video",
@@ -46,6 +49,7 @@ SHORT = {
     "title_differs": "Name and title differ",
     "year_differs": "Year differs",
     "duplicate": "Same movie twice",
+    "versions": "Versions kept apart",
     "loose_movie": "Movie not in own folder",
     "episode_name": "Episode without SxxEyy",
     "season_folder": "Wrong season folder",
@@ -164,7 +168,7 @@ class App:
         root.title(f"Video Organize {__version__}")
         self.set_icon()
         root.configure(bg="white")
-        root.geometry("1200x800")
+        root.geometry(f"{min(1350, root.winfo_screenwidth() - 40)}x800")
         root.minsize(900, 600)
         root.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -281,7 +285,11 @@ class App:
         box.pack(fill=tk.BOTH, expand=True)
         self.files = scrolled_tree(box, [("mark", "", 34, False), ("folder", "Folder", 140, True),
                                          ("name", "File now", 220, True), ("result", "Details", 230, True),
-                                         ("year", "Year", 55, False), ("note", "Check first", 140, True)], ui)
+                                         ("year", "Year", 55, False), ("note", "Check first", 140, True),
+                                         ("size", "Size", 80, False), ("length", "Length", 70, False),
+                                         ("res", "Resolution", 95, False)], ui)
+        self.files.tag_configure("shade", background="#f3f4f8")
+        self.info_run = 0
         self.files.tag_configure("blocked", foreground=AMBER)
         bind_ticks(self.files,
                    lambda row: row in self.changes and not self.changes[row].problem,
@@ -329,7 +337,11 @@ class App:
     def poll(self):
         while not self.events.empty():
             kind, finish, value = self.events.get()
-            if kind == "progress":
+            if kind == "info":
+                if self.files.exists(finish) and self.code in COMPARE:
+                    for column, text in zip(("size", "length", "res"), value):
+                        self.files.set(finish, column, text)
+            elif kind == "progress":
                 self.status.configure(text=value)
             elif kind == "log":
                 self.say(*value)
@@ -444,6 +456,7 @@ class App:
             self.heading.configure(text=title + "  -  tick or select files")
         self.files.heading("result", text="New folder" if self.code in MOVES else "New name" if fixable else "Details")
         columns = ("mark", "folder", "name", "result", "year", "note")
+        compare = self.code in COMPARE
         self.details_button.pack_forget()
         self.fine_button.pack_forget()
         self.broken_row.pack_forget()
@@ -462,6 +475,7 @@ class App:
             self.details_button.pack(side=tk.LEFT, padx=8, after=self.undo_button)
         self.files.configure(displaycolumns=columns if self.code == "loose_movie" else
                              ("mark", "folder", "name", "result", "note") if fixable else
+                             ("folder", "name", "size", "length", "res") if compare else
                              ("folder", "name", "result"))
         paths = [path for path, _ in rows]
         fits = set()
@@ -482,9 +496,27 @@ class App:
             self.hint.configure(text="Nothing to show.\nPress Scan library to check your folders.")
             self.hint.place(relx=0.5, rely=0.45, anchor="center")
 
+    def read_info(self, rows):
+        """Fill in size, length and resolution without holding up the window."""
+        self.info_run += 1
+        run = self.info_run
+
+        def target():
+            with concurrent.futures.ThreadPoolExecutor(4) as pool:
+                def one(row):
+                    if run == self.info_run:            # the list is still the same one
+                        self.events.put(("info", row, mediainfo.info(rows[row])))
+                list(pool.map(one, rows))
+            try:
+                mediainfo.save()
+            except (OSError, RuntimeError):             # only a cache
+                pass
+
+        threading.Thread(target=target, daemon=True).start()
+
     def fit_columns(self):
         """Share the width among the columns shown; Tk leaves the last one off the edge."""
-        fixed = {"mark": 34, "year": 55}
+        fixed = {"mark": 34, "year": 55, "size": 80, "length": 70, "res": 95}
         weights = {"folder": 140, "name": 230, "result": 230, "note": 160}
         shown = self.files["displaycolumns"]
         width = self.files.winfo_width()
@@ -514,7 +546,9 @@ class App:
                 if change.old in hidden and not self.show_hidden.get():
                     continue
                 new = os.path.basename(change.new)
-                if self.code in MOVES:
+                if self.code == "versions":
+                    new = os.path.join(os.path.basename(os.path.dirname(change.new)), new)
+                elif self.code in MOVES:
                     new = os.path.basename(os.path.dirname(change.new))
                 note = change.problem or change.note or ("length fits" if change.old in hidden else "")
                 if self.code == "stray":
@@ -529,9 +563,26 @@ class App:
             total = sum(c.old not in hidden or self.show_hidden.get() for c in self.plan)
         else:
             rows = self.issues.get(self.code, [])
+            compare = self.code in COMPARE
+            if compare:                 # copies of one thing next to each other
+                copies = self.copies_of(self.code, rows)
+
+                def group(row):
+                    return min([row[0], *copies[row[0]]]).lower(), row[0].lower()
+                rows = sorted(rows, key=group)
+            previous, shade, listed = None, True, {}
             for path, detail in rows:
                 if matches(scan.display_path(path, folders), detail):
-                    self.files.insert("", "end", values=("", *split(path), detail, "", ""), tags=(path,))
+                    tags = (path,)
+                    if compare:
+                        if group((path, detail))[0] != previous:
+                            previous, shade = group((path, detail))[0], not shade
+                        tags = (path, "shade") if shade else (path,)
+                    row = self.files.insert("", "end", values=("", *split(path), detail, "", ""), tags=tags)
+                    if compare:
+                        listed[row] = path
+            if listed:
+                self.read_info(listed)
             total = len(rows)
         if self.show_hidden.get():
             planned = {c.old for c in self.changes.values()}
@@ -562,7 +613,8 @@ class App:
 
     def review_selection(self):
         """(paths selected in a review list, whether all of them are already hidden)."""
-        paths = [self.files.item(row, "tags")[0] for row in self.files.selection() if row not in self.changes]
+        paths = [self.changes[row].old if row in self.changes else self.files.item(row, "tags")[0]
+                 for row in self.files.selection()]
         hidden = self.hidden.get(self.code, {})
         return paths, bool(paths) and all(p in hidden for p in paths)
 
@@ -609,6 +661,33 @@ class App:
             lines.append(f"... and {len(paths) - 8} more")
         return "\n".join(lines)
 
+    def copies_of(self, code, rows):
+        """{path: the other listed or hidden copies of it} for a duplicate list."""
+        folders = settings.folders(settings.load())
+        where = defaultdict(list)       # as the details name them: by path, or for episodes by file name
+        for path, _ in [*rows, *((p, d) for p, (d, _) in self.hidden.get(code, {}).items())]:
+            name = os.path.basename(path) if code == "duplicate_episode" else scan.display_path(path, folders)
+            where[name].append(path)
+        return {path: [q for name in detail.removeprefix("also: ").split("; ") for q in where.get(name, ())
+                       if q != path] for path, detail in rows}
+
+    def last_copies(self, chosen):
+        """Those of the chosen files that leave no other copy behind."""
+        rows = [*self.issues[self.code], *((p, d) for p, (d, _) in self.hidden.get(self.code, {}).items())]
+        copies, going = self.copies_of(self.code, rows), set(chosen)
+        return [p for p in chosen
+                if not any(q not in going and os.path.isfile(q) for q in copies.get(p, []))]
+
+    def copy_warning(self, chosen):
+        """What to say before removing copies; empty for other lists."""
+        if self.code not in fixes.COPIES:
+            return ""
+        text = "Each file's NFO, subtitles and pictures go with it.\n\n"
+        last = self.last_copies(chosen)
+        if last:
+            text += f"WARNING: no other copy would be left of:\n{self.name_list(last)}\n\n"
+        return text
+
     def removed(self, paths, message):
         """Take files that have left the library off the lists."""
         gone = set(paths)
@@ -617,6 +696,10 @@ class App:
         for rows in self.hidden.values():
             for path in gone:
                 rows.pop(path, None)
+        for code in fixes.COPIES:       # a file with no other copy left is no longer a duplicate
+            rows = self.issues.get(code, [])
+            copies = self.copies_of(code, rows)
+            self.issues[code] = [(p, d) for p, d in rows if any(map(os.path.isfile, copies[p]))]
         if self.code != "stray":            # Jellyfin does not list stray files
             self.renamed += [(path, None) for path in paths]
         self.say(message, "done" if paths else "warn")
@@ -626,9 +709,9 @@ class App:
         chosen = self.still_removable()
         if not chosen or not messagebox.askyesno(
                 "Set aside", f"Move {len(chosen)} file(s) into {scan.SET_ASIDE}?\n\n{self.name_list(chosen)}\n\n"
-                "Undo last apply puts them back.", parent=self.root):
+                f"{self.copy_warning(chosen)}Undo last apply puts them back.", parent=self.root):
             return
-        changes = fixes.plan("stray", chosen)
+        changes = fixes.plan_copies(chosen) if self.code in fixes.COPIES else fixes.plan("stray", chosen)
 
         def finish(result):
             done = [old for old, _ in result[1]]
@@ -640,7 +723,8 @@ class App:
         chosen = self.still_removable()
         if not chosen or not messagebox.askyesno(
                 "Delete for good", f"Permanently delete {len(chosen)} file(s)?\n\n{self.name_list(chosen)}\n\n"
-                "This cannot be undone.", icon="warning", default="no", parent=self.root):
+                f"{self.copy_warning(chosen)}This cannot be undone.", icon="warning", default="no",
+                parent=self.root):
             return
 
         def log(path, error):

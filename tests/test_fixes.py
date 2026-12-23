@@ -15,7 +15,10 @@ import importer  # noqa: E402
 import nfo
 import permissions  # noqa: E402
 from jellyfin import Jellyfin  # noqa: E402
+import mediainfo  # noqa: E402
+import titles  # noqa: E402
 import movie_import  # noqa: E402
+import settings  # noqa: E402
 import review  # noqa: E402
 import runtimes  # noqa: E402
 import scan  # noqa: E402
@@ -553,6 +556,81 @@ class FixTests(unittest.TestCase):
         with open(table, "w") as f:
             f.write("/dev/sda / ext4 rw 0 0\n//server/tv /media/tv cifs rw 0 0\n")
         self.assertEqual(permissions.network_mounts(["/media/tv/x", "/home"], table), ["/media/tv/x"])
+
+    def test_copies_of_a_movie(self):
+        def compare(*names):
+            paths = [os.path.join("/m", n) for n in names]
+            duplicates, versions = scan.compare_copies(paths)
+            return (sorted(p[3:] for p in duplicates), sorted(p[3:] for p in versions))
+
+        a, b = "a/Film - [dvd bw].mp4", "a/Film - [dvd color].mp4"
+        self.assertEqual(compare(a, b), ([], [a, b]))                   # apart from their folder's name
+        self.assertEqual(compare("m/Gig Disc 1.mp4", "m/Gig Disc 2.mp4"), ([], []))
+        self.assertEqual(compare("Film/Film - [dvd bw].mp4", "Film/Film - [dvd color].mp4"), ([], []))
+        self.assertEqual(compare("a/Film.mp4", "b/Film - [dvd].mp4"), (["a/Film.mp4", "b/Film - [dvd].mp4"], []))
+        self.assertEqual(compare("a/Film.mp4", "3D TAB/Film 3D.mkv"), ([], ["3D TAB/Film 3D.mkv", "a/Film.mp4"]))
+        self.assertEqual(compare("a/Film - [DVD].mp4", "b/Film - [dvd].mp4")[0],
+                         ["a/Film - [DVD].mp4", "b/Film - [dvd].mp4"])
+
+    def test_bring_versions_together(self):
+        item = {"Id": "1", "Name": "The Film", "ProductionYear": 2009, "ProviderIds": {"Tmdb": "5"}}
+        flat = self.make("movies/general/Film.mp4")
+        solid = self.make("movies/3D MVC/The Film 3D.mkv")
+        self.make("movies/3D MVC/The Film 3D.nfo")
+        saved, fixes.jellyfin_items = fixes.jellyfin_items, lambda types=(): {flat: item, solid: item}
+        try:
+            changes = fixes.plan("versions", [flat, solid])
+        finally:
+            fixes.jellyfin_items = saved
+        home = os.path.join(self.dir, "movies", "general", "Film (2009) [tmdbid-5]")
+        self.assertEqual({c.old: (c.new, c.problem) for c in changes},
+                         {flat: (os.path.join(home, "Film (2009) [tmdbid-5].mp4"), ""),
+                          solid: (os.path.join(home, "Film (2009) [tmdbid-5] - [3D MVC].mkv"), "")})
+        extras = next(c.extras for c in changes if c.old == solid)
+        self.assertEqual(os.path.basename(extras[0][1]), "Film (2009) [tmdbid-5] - [3D MVC].nfo")
+
+    def test_media_info_text(self):
+        self.assertEqual(mediainfo.size_text(1753310844), "1.75 GB")
+        self.assertEqual(mediainfo.size_text(843896837), "844 MB")
+        self.assertEqual(mediainfo.length_text(5321.4), "1:28:41")
+        self.assertEqual(mediainfo.length_text(0), "?")
+
+    def test_import_titles_and_show_guess(self):
+        name = "Psych - S3E1 Ghosts (2008) Online for Free (no ads).mp4"
+        self.assertEqual(titles.guess_show([name]), "Psych")
+        self.assertEqual(titles.match_show("The Office", ["tv/Office", "tv/Officer"]), "tv/Office")
+        self.assertIsNone(titles.match_show("Psych", ["tv/Psych Hunter", "tv/Monk"]))
+        self.assertEqual(importer.name_parts(name, "tv"), (3, [1], "Ghosts"))
+        for dirty, clean in (("Pilot.720p.WEB-DL.x264-GRP", "Pilot"), ("Free Fall", "Free Fall"),
+                             ("The Online Date - Watch Online Free", "The Online Date")):
+            self.assertEqual(titles.clean_title(dirty), clean, dirty)
+        show = os.path.join(self.dir, "tv", "Psych")
+        files = [self.make(f"new/{n}") for n in
+                 (name, "Psych - S3E2 Something Else Entirely.mp4", "Psych - S3E9 Extra.mp4")]
+        standard = {(3, 1): "Ghosts", (3, 2): "Murder?... Anyone?"}
+        items = importer.plan(files, show, "tv", 3, 1, standard=standard)
+        self.assertEqual([os.path.basename(i.target) for i in items],
+                         ["Psych S03E01 Ghosts.mp4", "Psych S03E02 Murder... Anyone.mp4",
+                          "Psych S03E09 Extra.mp4"])
+        self.assertEqual([i.note.split(":")[0] for i in items],
+                         ["", "file says 'Something Else Entirely'", "no standard title for this number"])
+
+    def test_remove_a_copy_with_its_companions(self):
+        video = self.make("movies/general/Film.mp4")
+        other = self.make("movies/general/Film - [dvd].mp4")
+        extras = [self.make(f"movies/general/{n}") for n in ("Film.nfo", "Film.en.srt", "Film.trickplay/1.jpg")]
+        keep = self.make("movies/general/Film - [dvd].nfo")
+        root = os.path.join(self.dir, "movies")
+        saved, settings.folders = settings.folders, lambda cfg: [(root, "movies")]
+        try:
+            change, = fixes.plan_copies([video])
+            self.assertEqual(sorted(os.path.basename(new) for _, new in change.extras),
+                             ["Film.en.srt", "Film.nfo", "Film.trickplay"])
+        finally:
+            settings.folders = saved
+        self.assertEqual(fixes.delete("duplicate", [video]), [video])
+        self.assertFalse(any(map(os.path.exists, [video, *extras])))
+        self.assertTrue(os.path.exists(other) and os.path.exists(keep))
 
     def test_write_nfo_files(self):
         root = os.path.join(self.dir, "tv")

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 import fixes
 import scan
 import settings
+import titles
 
 
 @dataclass
@@ -24,6 +25,7 @@ class Item:
     extras: list = field(default_factory=list)      # companion files: (source, target)
     last: int = 0                                   # last episode, when the file holds several
     kept: list = field(default_factory=list)        # companions left behind: (source, target)
+    note: str = ""                                  # worth checking; does not stop the import
 
     @property
     def number(self):
@@ -75,18 +77,19 @@ def name_parts(source, kind):
     stem = os.path.splitext(os.path.basename(source))[0]
     match = scan.episodes(stem)
     if match:
-        title = fixes.QUALITY.sub("", stem[match[3]:]).strip(" -_.")
+        title = titles.clean_title(fixes.QUALITY.sub("", stem[match[3]:]))
         return match[0], match[1], title
     match = fixes.NUMBERED.search(stem) or (kind == "courses" and fixes.LECTURE.search(stem))
     if match:
-        title = stem[match.end():].strip(" -_.") if kind == "tv" else ""
+        title = titles.clean_title(stem[match.end():]) if kind == "tv" else ""
         return None, [int(match[1])], title
     return None, [], ""
 
 
-def plan(sources, show, kind, season, start, label="", numbers=None, counts=None):
+def plan(sources, show, kind, season, start, label="", numbers=None, counts=None, standard=None):
     """Where each source would go. numbers overrides episode numbers: {source: n};
-    counts says how many episodes a file holds: {source: n}.
+    counts says how many episodes a file holds: {source: n}; standard holds the
+    titles to use in place of the files' own: {(season, episode): title}.
 
     Numbers come from the file name when it has one; the rest count up from start.
     """
@@ -112,6 +115,15 @@ def plan(sources, show, kind, season, start, label="", numbers=None, counts=None
             item.episode, counter = counter, counter + count
         item.last = item.episode + count - 1
         name = f"{prefix} {item.number}"
+        known = [(standard or {}).get((item.season, n)) for n in range(item.episode, item.last + 1)]
+        if standard is not None and all(known):
+            better = " & ".join(known)
+            if title and titles.differs(title, better):
+                item.note = f"file says '{title}': check the number"
+            title = better
+        elif standard:
+            item.note = "no standard title for this number"
+        title = fixes.safe_name(title)
         if title:
             name += f" {title}"
         if label:

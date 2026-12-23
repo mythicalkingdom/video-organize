@@ -1,6 +1,9 @@
 """The "Import" window: name new files and file them into a show or course."""
 
 import os
+import queue
+import re
+import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
@@ -8,6 +11,7 @@ import fixes
 import importer
 import scan
 import settings
+import titles
 from tk_style import AMBER, MUTED, TEXT, flat_button, section
 
 NEW = "New show or course..."
@@ -23,6 +27,10 @@ class ImportWindow(tk.Toplevel):
         self.sources, self.numbers, self.counts, self.items = [], {}, {}, []
         self.cfg = settings.load()
         self.shows = importer.shows(self.cfg)
+        self.guess = ""             # show name found in the file names
+        self.titles = {}            # show key -> {"choices": [(id, name)], "episodes": {id: {...}}}
+        self.replies = queue.Queue()
+        self.waiting = 0
 
         main = tk.Frame(self, bg="white")
         main.pack(fill=tk.BOTH, expand=True, padx=15, pady=12)
@@ -40,8 +48,18 @@ class ImportWindow(tk.Toplevel):
         flat_button(row, "Set episode number...", self.set_number, ui, primary=False).pack(side=tk.LEFT, padx=8)
         flat_button(row, "Episodes in file...", self.set_count, ui, primary=False).pack(side=tk.LEFT)
 
+        titles_row = tk.Frame(main, bg="white")
         row = tk.Frame(main, bg="white")
         row.pack(fill=tk.X, pady=(0, 6))
+        titles_row.pack(fill=tk.X, pady=(0, 6))
+        self.standard = tk.BooleanVar(value=bool(self.cfg.get("standard_titles", True)))
+        ttk.Checkbutton(titles_row, text="Use standard episode titles from TVmaze.com",
+                        variable=self.standard, command=self.standard_changed).pack(side=tk.LEFT)
+        self.match = ttk.Combobox(titles_row, state="readonly", width=40)
+        self.match.pack(side=tk.LEFT, padx=10)
+        self.match.bind("<<ComboboxSelected>>", lambda e: self.fetch_episodes())
+        self.title_note = tk.Label(titles_row, bg="white", fg=MUTED, font=(ui, 10))
+        self.title_note.pack(side=tk.LEFT)
         label(row, "Into")
         self.show = ttk.Combobox(row, values=[NEW, *self.shows], state="readonly", width=48, height=20)
         self.show.pack(side=tk.LEFT, padx=(8, 14))
@@ -71,7 +89,7 @@ class ImportWindow(tk.Toplevel):
         outer, box = section(main, "Files, in episode order", ui, expand=True)
         outer.pack(fill=tk.BOTH, expand=True)
         self.tree = scrolled_tree(box, [("source", "File now", 330, True), ("episode", "Episode", 110, False),
-                                        ("target", "Will be", 450, True), ("problem", "Problem", 170, True)], ui)
+                                        ("target", "Will be", 450, True), ("problem", "Problem / check", 200, True)], ui)
         self.tree.tag_configure("blocked", foreground=AMBER)
         self.tree.bind("<<TreeviewSelect>>", self.show_full)
         for var in (self.season, self.start, self.label):
@@ -86,7 +104,98 @@ class ImportWindow(tk.Toplevel):
             cfg = settings.load()
             cfg["import_folder"] = os.path.dirname(paths[0])
             settings.save(cfg)
+        self.suggest()
         self.refresh()
+
+    def suggest(self):
+        """Pick the show the file names point to, unless one is chosen already."""
+        if self.show.get():
+            return
+        self.guess = titles.guess_show(self.sources)
+        found = titles.match_show(self.guess, self.shows)
+        if found:
+            self.show.set(found)
+            self.pick_show()
+
+    # ---- standard titles
+    def standard_changed(self):
+        settings.save({**settings.load(), "standard_titles": self.standard.get()})
+        self.refresh()
+
+    def fetch(self, show, work):
+        """Run a lookup in the background; its answer is taken up by collect()."""
+        def target():
+            try:
+                self.replies.put((show, work(), ""))
+            except (OSError, ValueError, KeyError) as error:
+                self.replies.put((show, None, str(error)))
+
+        self.title_note.configure(text="Looking up titles ...")
+        threading.Thread(target=target, daemon=True).start()
+        self.waiting += 1
+        if self.waiting == 1:
+            self.after(100, self.collect)
+
+    def collect(self):
+        if not self.winfo_exists():
+            return
+        changed = False
+        while not self.replies.empty():
+            show, result, error = self.replies.get()
+            self.waiting -= 1
+            found = self.titles[show]
+            if error:
+                found["error"] = f"Could not get titles: {error}"
+            elif result[0] == "choices":
+                found["choices"] = result[1]
+                if result[1]:
+                    found["picked"] = result[1][0][0]
+                    self.fetch(show, lambda i=result[1][0][0]: ("episodes", i, titles.episodes(i)))
+                else:
+                    found["error"] = "TVmaze has no show of this name"
+            else:
+                found["episodes"][result[1]] = result[2]
+            changed = True
+        if changed:
+            self.refresh()
+        if self.waiting:
+            self.after(100, self.collect)
+
+    def fetch_episodes(self):
+        show = self.show.get()
+        found = self.titles.get(show)
+        if not found or self.match.current() < 0:
+            return
+        found["picked"] = number = found["choices"][self.match.current()][0]
+        if number in found["episodes"]:
+            self.refresh()
+        else:
+            self.fetch(show, lambda: ("episodes", number, titles.episodes(number)))
+
+    def standard_titles(self, show, kind):
+        """{(season, episode): title} for the chosen show, or None while not to be had."""
+        found = self.titles.get(show)
+        wanted = self.standard.get() and kind == "tv" and self.sources
+        if wanted and found is None:
+            found = self.titles[show] = {"choices": [], "picked": None, "episodes": {}, "error": ""}
+            name = show.split("/", 1)[-1]
+            year = re.search(r"\((19|20)\d\d\)", " ".join([name, *map(os.path.basename, self.sources)]))
+            self.fetch(show, lambda: ("choices", titles.search(name, year and year[0][1:-1])))
+        choices = found["choices"] if wanted and found else []
+        self.match.configure(values=[name for _, name in choices])
+        ids = [number for number, _ in choices]
+        if found and found["picked"] in ids:
+            self.match.current(ids.index(found["picked"]))
+        else:
+            self.match.set("")
+        episodes = found["episodes"].get(found["picked"]) if wanted and found else None
+        if not wanted:
+            self.title_note.configure(text="")
+        elif found["error"]:
+            self.title_note.configure(text=found["error"])
+        elif episodes is not None:
+            self.title_note.configure(text="Check this is the right show.")
+        return episodes
 
     def add_files(self):
         self.add(list(filedialog.askopenfilenames(parent=self, initialdir=settings.load().get("import_folder"))))
@@ -150,6 +259,9 @@ class ImportWindow(tk.Toplevel):
             folder, _ = self.shows[self.show.get()]
             episodes = importer.existing(folder)[0]
             season = max((s for s, _ in episodes), default=1)
+            named = {importer.name_parts(source, "tv")[0] for source in self.sources} - {None}
+            if self.shows[self.show.get()][1] == "tv" and len(named) == 1:
+                season = named.pop()        # the files say which season they are
             self.season.set(str(season))
             self.start.set(str(importer.next_number(folder, season)))
         self.refresh()
@@ -169,7 +281,7 @@ class ImportWindow(tk.Toplevel):
         where.grid(row=0, column=1, padx=8, pady=3)
         if roots:
             where.current(0)
-        name = tk.StringVar()
+        name = tk.StringVar(value=scan.drop_article(fixes.safe_name(self.guess)))
         entry = ttk.Entry(frame, textvariable=name, width=43)
         entry.grid(row=1, column=1, padx=8, pady=3)
         tk.Label(frame, bg="white", fg=MUTED, font=(ui, 10), justify="left",
@@ -207,18 +319,22 @@ class ImportWindow(tk.Toplevel):
         if chosen:
             folder, kind = chosen
             self.items = importer.plan(self.sources, folder, kind, season, start, self.label.get(),
-                                       self.numbers, self.counts)
+                                       self.numbers, self.counts,
+                                       self.standard_titles(self.show.get(), kind))
             for i, item in enumerate(self.items):
                 self.tree.insert("", "end", iid=str(i), values=(
                     os.path.basename(item.source), item.number,
-                    os.path.relpath(item.target, os.path.dirname(folder)), item.problem),
-                    tags=("blocked",) if item.problem else ())
+                    os.path.relpath(item.target, os.path.dirname(folder)), item.problem or item.note),
+                    tags=("blocked",) if item.problem or item.note else ())
         else:
             for i, source in enumerate(self.sources):
                 self.tree.insert("", "end", iid=str(i), values=(os.path.basename(source), "", "", ""))
         self.tree.selection_set([row for row in keep if self.tree.exists(row)])
         ready = [i for i in self.items if not i.problem]
         size = sum(os.path.getsize(i.source) for i in ready)
+        if self.sources and not chosen and not message and self.guess:
+            message = (f"No show folder matches '{self.guess}'. Choose one under Into, or "
+                       "New show or course... (the name is filled in).")
         self.note.configure(text=message or ("Add files, then choose where they belong." if not self.items else
                             f"{len(ready)} of {len(self.items)} files ready, {size / 1e9:.1f} GB. "
                             "Check the order: numbers not found in a file name follow the list order."))
@@ -230,7 +346,7 @@ class ImportWindow(tk.Toplevel):
         rows = self.selected()
         if rows and self.items:
             item = self.items[rows[0]]
-            self.note.configure(text=f"Now:  {item.source}\nWill be:  {item.target}\n{item.problem}")
+            self.note.configure(text=f"Now:  {item.source}\nWill be:  {item.target}\n{item.problem or item.note}")
 
     def go(self):
         ready, move = [i for i in self.items if not i.problem], self.move.get()
