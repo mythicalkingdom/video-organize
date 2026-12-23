@@ -5,8 +5,10 @@ import queue
 import re
 import threading
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, ttk
 
+import dialogs
+import player
 import fixes
 import importer
 import scan
@@ -92,6 +94,7 @@ class ImportWindow(tk.Toplevel):
                                         ("target", "Will be", 450, True), ("problem", "Problem / check", 200, True)], ui)
         self.tree.tag_configure("blocked", foreground=AMBER)
         self.tree.bind("<<TreeviewSelect>>", self.show_full)
+        player.add_menu(self.tree, lambda row: self.sources[int(row)])
         for var in (self.season, self.start, self.label):
             var.trace_add("write", lambda *_: self.refresh())
         self.protocol("WM_DELETE_WINDOW", self.close)
@@ -233,7 +236,7 @@ class ImportWindow(tk.Toplevel):
         rows = self.selected()
         if not rows:
             return
-        first = simpledialog.askinteger("Episode number", "Episode number (further selected files follow on):",
+        first = dialogs.askinteger("Episode number", "Episode number (further selected files follow on):",
                                         parent=self, minvalue=0)
         if first is not None:
             for i in rows:
@@ -245,7 +248,7 @@ class ImportWindow(tk.Toplevel):
         rows = self.selected()
         if not rows:
             return
-        count = simpledialog.askinteger("Episodes in file", "How many episodes does each selected file hold?",
+        count = dialogs.askinteger("Episodes in file", "How many episodes does each selected file hold?",
                                         parent=self, minvalue=1, maxvalue=10, initialvalue=2)
         if count:
             for i in rows:
@@ -350,7 +353,7 @@ class ImportWindow(tk.Toplevel):
 
     def go(self):
         ready, move = [i for i in self.items if not i.problem], self.move.get()
-        if not ready or not messagebox.askyesno(
+        if not ready or not dialogs.askyesno(
                 "Import", f"{'Move' if move else 'Copy'} {len(ready)} file(s) into {self.show.get()}?",
                 parent=self):
             return
@@ -391,6 +394,6 @@ class ImportWindow(tk.Toplevel):
 
     def close(self):
         if self.app.busy:
-            messagebox.showinfo("Still working", "Please wait for the current job to finish.", parent=self)
+            dialogs.showinfo("Still working", "Please wait for the current job to finish.", parent=self)
         else:
             self.destroy()

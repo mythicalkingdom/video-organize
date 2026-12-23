@@ -2,8 +2,10 @@
 
 import os
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, ttk
 
+import dialogs
+import player
 import importer
 import movie_import
 import settings
@@ -63,6 +65,7 @@ class MovieWindow(tk.Toplevel):
                                         ("problem", "Problem or note", 210, True)], ui)
         self.tree.tag_configure("blocked", foreground=AMBER)
         self.tree.bind("<<TreeviewSelect>>", self.show_full)
+        player.add_menu(self.tree, lambda row: self.entries[int(row)].source)
         self.tree.bind("<Double-1>", lambda e: self.choose())
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh()
@@ -141,7 +144,7 @@ class MovieWindow(tk.Toplevel):
         rows = self.rows()
         if not rows:
             return
-        label = simpledialog.askstring("Version label", "Label that tells versions apart, e.g. dvd or 1080p:",
+        label = dialogs.askstring("Version label", "Label that tells versions apart, e.g. dvd or 1080p:",
                                        initialvalue=self.entries[rows[0]].label, parent=self)
         if label is not None:
             for i in rows:
@@ -191,7 +194,7 @@ class MovieWindow(tk.Toplevel):
 
     def go(self):
         ready, move = self.ready(), self.move.get()
-        if not ready or not messagebox.askyesno(
+        if not ready or not dialogs.askyesno(
                 "Import", f"{'Move' if move else 'Copy'} {len(ready)} movie(s) into\n{self.library.get()}?",
                 parent=self):
             return
@@ -220,7 +223,7 @@ class MovieWindow(tk.Toplevel):
 
     def close(self):
         if self.app.busy:
-            messagebox.showinfo("Still working", "Please wait for the current job to finish.", parent=self)
+            dialogs.showinfo("Still working", "Please wait for the current job to finish.", parent=self)
         else:
             self.destroy()
 

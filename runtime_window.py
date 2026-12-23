@@ -2,8 +2,9 @@
 
 import os
 import tkinter as tk
-from tkinter import messagebox
 
+import dialogs
+import player
 import runtimes
 import scan
 import settings
@@ -47,6 +48,7 @@ class RuntimeWindow(tk.Toplevel):
                    lambda row: self.tree.set(row, "mark") == ON,
                    lambda row, on: self.tree.set(row, "mark", ON if on else OFF), self.buttons)
         self.tree.bind("<<TreeviewSelect>>", self.show_full)
+        player.add_menu(self.tree, lambda row: self.findings[row].path)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.buttons()
 
@@ -115,7 +117,7 @@ class RuntimeWindow(tk.Toplevel):
 
     def apply(self):
         chosen = self.selected()
-        if not chosen or not messagebox.askyesno(
+        if not chosen or not dialogs.askyesno(
                 "Apply", f"Change how Jellyfin identifies {len(chosen)} movie(s)?\n\n"
                 "Titles, descriptions and posters are replaced. Undo last puts the old matches back.",
                 parent=self):
@@ -137,7 +139,7 @@ class RuntimeWindow(tk.Toplevel):
 
     def undo(self):
         journal = runtimes.last_journal()
-        if not journal or not messagebox.askyesno("Undo", "Restore the matches from before the last Apply?",
+        if not journal or not dialogs.askyesno("Undo", "Restore the matches from before the last Apply?",
                                                   parent=self):
             return
         cfg = settings.load()
@@ -153,6 +155,6 @@ class RuntimeWindow(tk.Toplevel):
 
     def close(self):
         if self.app.busy:
-            messagebox.showinfo("Still working", "Please wait for the current job to finish.", parent=self)
+            dialogs.showinfo("Still working", "Please wait for the current job to finish.", parent=self)
         else:
             self.destroy()

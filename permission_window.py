@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 
 import permissions
+import player
 import scan
 import settings
 from tk_style import MUTED, TEXT, ThinScrollbar, flat_button, section
@@ -57,6 +58,7 @@ class PermissionWindow(tk.Toplevel):
                                         ("group", "Group", 100, False), ("mode", "Mode", 100, False),
                                         ("problem", "Problem", 200, True)], ui)
         self.tree.bind("<<TreeviewSelect>>", self.show_full)
+        player.add_menu(self.tree, str)         # the rows are named by their paths
         self.empty = tk.Label(box, bg="white", fg=MUTED, font=(ui, 11))
         self.hint("Press Check. Nothing is changed.")
         self.protocol("WM_DELETE_WINDOW", self.close)

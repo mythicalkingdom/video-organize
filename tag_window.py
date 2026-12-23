@@ -2,8 +2,10 @@
 
 import os
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
+import dialogs
+import player
 import fixes
 import review
 import scan
@@ -61,6 +63,8 @@ class TagWindow(tk.Toplevel):
                    lambda r: self.files.set(r, "mark") == ON,
                    lambda r, on: self.files.set(r, "mark", ON if on else OFF), self.buttons)
         self.files.bind("<<TreeviewSelect>>", self.show_full)
+        self.paths = {}             # row in the file list -> its file
+        player.add_menu(self.files, self.paths.get)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.buttons()
         self.load()
@@ -129,6 +133,7 @@ class TagWindow(tk.Toplevel):
     def preview(self):
         self.files.delete(*self.files.get_children())
         self.changes = {}
+        self.paths.clear()
         if self.label in self.found:
             folders = settings.folders(settings.load())
             wanted = tags.clean(self.new.get())
@@ -142,7 +147,8 @@ class TagWindow(tk.Toplevel):
                         tags=("blocked",) if change.problem else ())
                     self.changes[row] = change
                 else:
-                    self.files.insert("", "end", values=("", folder, name, "", ""))
+                    row = self.files.insert("", "end", values=("", folder, name, "", ""))
+                self.paths[row] = path
         self.buttons()
 
     def show_full(self, _event=None):
@@ -153,7 +159,7 @@ class TagWindow(tk.Toplevel):
 
     def apply(self):
         changes, new = self.chosen(), tags.clean(self.new.get())
-        if not changes or not messagebox.askyesno(
+        if not changes or not dialogs.askyesno(
                 "Apply", f"Change [{self.label}] to [{new}] in {len(changes)} file name(s)?\n\n"
                 "Undo last apply in the main window reverses it.", parent=self):
             return
@@ -175,6 +181,6 @@ class TagWindow(tk.Toplevel):
 
     def close(self):
         if self.app.busy:
-            messagebox.showinfo("Still working", "Please wait for the current job to finish.", parent=self)
+            dialogs.showinfo("Still working", "Please wait for the current job to finish.", parent=self)
         else:
             self.destroy()

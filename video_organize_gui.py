@@ -2,16 +2,16 @@
 """Video Organize: find problems in a video library, preview fixes, apply and undo."""
 
 import os
-import platform
 import queue
-import subprocess
 import concurrent.futures
 import threading
 import tkinter as tk
 from collections import Counter, defaultdict
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 from tkinter import font as tkfont
 
+import dialogs
+import player
 import fixes
 import permissions
 import mediainfo
@@ -147,7 +147,7 @@ class SettingsDialog(tk.Toplevel):
             if line.strip():
                 server, arrow, local = line.partition("=>")
                 if not arrow or not server.strip() or not local.strip():
-                    messagebox.showerror("Folder mapping", f"Expected 'server => here':\n{line}", parent=self)
+                    dialogs.showerror("Folder mapping", f"Expected 'server => here':\n{line}", parent=self)
                     return
                 mapping[server.strip()] = local.strip()
         cfg = settings.load()
@@ -276,6 +276,7 @@ class App:
         self.aside_button.pack(side=tk.LEFT)
         self.delete_button = flat_button(self.broken_row, "Delete...", self.delete_chosen, ui, primary=False)
         self.delete_button.pack(side=tk.LEFT, padx=8)
+        self.play_button = flat_button(self.broken_row, "Play", self.play_chosen, ui, primary=False)
 
         # Full text of the clicked row; long names do not fit in the columns.
         self.full = tk.Text(right, height=4, font=(ui, 10), fg=MUTED, bg="white", relief="flat",
@@ -297,6 +298,7 @@ class App:
                    self.set_tick, self.update_buttons)
         self.files.bind("<<TreeviewSelect>>", self.show_full)
         self.files.bind("<Double-1>", self.open_folder)
+        player.add_menu(self.files, self.row_path)
         self.hint = tk.Label(box, bg="white", fg=MUTED, font=(ui, 11), justify="center")
 
         self.load_last_scan()
@@ -361,11 +363,11 @@ class App:
 
     def close(self):
         if self.busy:
-            messagebox.showinfo("Still working", "Please wait for the current job to finish.", parent=self.root)
+            dialogs.showinfo("Still working", "Please wait for the current job to finish.", parent=self.root)
             return
         if self.renamed and settings.load()["api_key"]:
             count = len(self.renamed)
-            answer = messagebox.askyesnocancel(
+            answer = dialogs.askyesnocancel(
                 "Jellyfin has not been told",
                 f"{count} file change{'' if count == 1 else 's'} not sent to Jellyfin.\n\n"
                 "Yes: tell Jellyfin, then close\nNo: close without telling it\nCancel: stay open",
@@ -462,6 +464,9 @@ class App:
         self.broken_row.pack_forget()
         self.apply_button.pack_forget()
         self.aside_button.pack_forget()
+        self.play_button.pack_forget()
+        if self.code in fixes.COPIES or self.code == "broken":
+            self.play_button.pack(side=tk.LEFT)
         if self.code != "empty_folder":      # nothing there to keep
             self.aside_button.pack(side=tk.LEFT, before=self.delete_button)
         if self.code in fixes.REMOVABLE:     # these have their own buttons
@@ -707,7 +712,7 @@ class App:
 
     def set_aside(self):
         chosen = self.still_removable()
-        if not chosen or not messagebox.askyesno(
+        if not chosen or not dialogs.askyesno(
                 "Set aside", f"Move {len(chosen)} file(s) into {scan.SET_ASIDE}?\n\n{self.name_list(chosen)}\n\n"
                 f"{self.copy_warning(chosen)}Undo last apply puts them back.", parent=self.root):
             return
@@ -721,7 +726,7 @@ class App:
 
     def delete_chosen(self):
         chosen = self.still_removable()
-        if not chosen or not messagebox.askyesno(
+        if not chosen or not dialogs.askyesno(
                 "Delete for good", f"Permanently delete {len(chosen)} file(s)?\n\n{self.name_list(chosen)}\n\n"
                 f"{self.copy_warning(chosen)}This cannot be undone.", icon="warning", default="no",
                 parent=self.root):
@@ -775,12 +780,13 @@ class App:
         row = self.files.identify_row(event.y)
         if not row or self.files.identify_column(event.x) == "#1":
             return
-        path = self.changes[row].old if row in self.changes else self.files.item(row, "tags")[0]
-        folder = path if os.path.isdir(path) else os.path.dirname(path)
-        if platform.system() == "Windows":
-            os.startfile(folder)
-        else:
-            subprocess.Popen(["open" if platform.system() == "Darwin" else "xdg-open", folder])
+        player.open_folder(self.row_path(row), self.root)
+
+    def row_path(self, row):
+        return self.changes[row].old if row in self.changes else self.files.item(row, "tags")[0]
+
+    def play_chosen(self):
+        player.play([self.row_path(row) for row in self.files.selection()], self.root)
 
     def update_buttons(self):
         count = len(self.selected_changes())
@@ -797,6 +803,7 @@ class App:
         enable(self.fine_button, paths)
         enable(self.aside_button, removable)
         enable(self.delete_button, removable)
+        enable(self.play_button, player.playable([self.row_path(row) for row in self.files.selection()]))
         enable(self.apply_button, count)
         enable(self.all_button, self.changes)
         enable(self.undo_button, journal)
@@ -818,7 +825,7 @@ class App:
 
     def start_apply(self):
         changes = self.selected_changes()
-        if not changes or not messagebox.askyesno(
+        if not changes or not dialogs.askyesno(
                 "Apply", f"Apply {len(changes)} change(s) as previewed?\n\n"
                 "You can reverse this with Undo last apply. Before large changes, "
                 "also make a backup in Jellyfin (Dashboard > Backups).", parent=self.root):
@@ -842,11 +849,11 @@ class App:
         journal, renames, created = last
         brought = fixes.imports(journal)
         if brought:
-            if messagebox.askyesno("Undo", f"Undo the import of {len(brought)} file(s)?", parent=self.root):
+            if dialogs.askyesno("Undo", f"Undo the import of {len(brought)} file(s)?", parent=self.root):
                 self.run(lambda: fixes.undo(journal, self.log_change), self.undone)
             return
         if created and not renames:
-            if messagebox.askyesno("Undo", f"Remove the {len(created)} course file(s) written last?",
+            if dialogs.askyesno("Undo", f"Remove the {len(created)} course file(s) written last?",
                                    parent=self.root):
                 self.run(lambda: fixes.undo(journal, self.log_change), self.undone)
             return
@@ -854,7 +861,7 @@ class App:
         sample = "\n".join(os.path.basename(new) for _, new in renames[:8])
         if len(renames) > 8:
             sample += f"\n... and {len(renames) - 8} more"
-        if messagebox.askyesno("Undo", f"Put these {len(renames)} item(s) back where and how they were?\n\n{sample}",
+        if dialogs.askyesno("Undo", f"Put these {len(renames)} item(s) back where and how they were?\n\n{sample}",
                                parent=self.root):
             self.run(lambda: fixes.undo(journal, self.log_change), self.undone)
 

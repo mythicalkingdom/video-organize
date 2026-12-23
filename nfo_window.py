@@ -3,8 +3,9 @@
 import os
 import threading
 import tkinter as tk
-from tkinter import messagebox
 
+import dialogs
+import player
 import nfo
 import scan
 import settings
@@ -51,6 +52,7 @@ class NfoWindow(tk.Toplevel):
                    lambda r: self.tree.set(r, "mark") == ON,
                    lambda r, on: self.tree.set(r, "mark", ON if on else OFF), self.buttons)
         self.tree.bind("<<TreeviewSelect>>", self.show_full)
+        player.add_menu(self.tree, lambda row: self.rows[row]["path"])
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.buttons()
         self.load()
@@ -141,7 +143,7 @@ class NfoWindow(tk.Toplevel):
 
     def write(self):
         rows = self.chosen()
-        if not rows or not messagebox.askyesno(
+        if not rows or not dialogs.askyesno(
                 "Write NFO files", f"Have Jellyfin write {len(rows)} NFO file(s)?\n\n"
                 "Each item is saved again unchanged. This can take a few seconds per item; "
                 "Stop ends it after the current one.", parent=self):
@@ -177,6 +179,6 @@ class NfoWindow(tk.Toplevel):
 
     def close(self):
         if self.app.busy:
-            messagebox.showinfo("Still working", "Please wait, or press Stop first.", parent=self)
+            dialogs.showinfo("Still working", "Please wait, or press Stop first.", parent=self)
         else:
             self.destroy()

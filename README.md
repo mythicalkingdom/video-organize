@@ -93,6 +93,9 @@ Automatic fixes so far:
 different labels (`[dvd]`, `[720p]`, `3D`) or part numbers are not listed.
 **Same movie twice** and **Same episode twice** show each copy's size, length
 and resolution (with FFmpeg installed), so you can decide which to keep.
+**Play** opens the selected files in your usual video player, to compare them.
+Right-click a row in any file list to play it or open its folder.
+
 To remove a copy, click it (Ctrl or Shift for more) and use **Move to set
 aside** or **Delete...**. Its NFO, subtitles and pictures go with it, and you
 are warned if no other copy would be left.

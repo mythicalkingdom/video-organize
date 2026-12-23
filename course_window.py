@@ -3,8 +3,9 @@
 import os
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 
+import dialogs
 import courses
 import scan
 import settings
@@ -112,8 +113,8 @@ class CourseWindow(tk.Toplevel):
 
     def close(self):
         if self.app.busy:
-            messagebox.showinfo("Still working", "Please wait for the current job to finish.", parent=self)
-        elif not self.written or not settings.load()["api_key"] or messagebox.askyesno(
+            dialogs.showinfo("Still working", "Please wait for the current job to finish.", parent=self)
+        elif not self.written or not settings.load()["api_key"] or dialogs.askyesno(
                 "Jellyfin has not been updated", "Close without pressing Update Jellyfin?", parent=self):
             self.destroy()
 
@@ -204,7 +205,7 @@ class CourseWindow(tk.Toplevel):
 
     def write(self):
         count = sum(map(len, self.planned.values()))
-        if not messagebox.askyesno("Write files", f"Write {count} files for {len(self.planned)} course(s)?\n\n"
+        if not dialogs.askyesno("Write files", f"Write {count} files for {len(self.planned)} course(s)?\n\n"
                                    "Check in the preview that the titles fit your lectures.", parent=self):
             return
         planned = dict(self.planned)
