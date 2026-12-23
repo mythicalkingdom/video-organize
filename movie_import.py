@@ -61,8 +61,8 @@ def libraries(cfg, jf=None):
 def guess(path):
     """(title, year or None, version label) from a file name."""
     stem = os.path.splitext(os.path.basename(path))[0]
-    label = " ".join(fixes.QUALITY.findall(stem))
-    text = re.sub(r"[_]+|\.(?!\s)", " ", fixes.QUALITY.sub("", stem))
+    plain, label = fixes.split_format(stem)
+    text = re.sub(r"[_]+|\.(?!\s)", " ", plain)
     year = None
     now = datetime.date.today().year
     for match in reversed(list(re.finditer(r"[(\[]((?:19|20)\d\d)[)\]]|(?<=\s)((?:19|20)\d\d)\s*$", text))):

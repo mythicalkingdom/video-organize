@@ -20,11 +20,15 @@ from import_window import ImportWindow
 from jellyfin import Jellyfin
 from movie_window import MovieWindow
 from runtime_window import RuntimeWindow
+from tag_window import TagWindow
+from ticks import bind_ticks
 from tk_style import (AMBER, BORDER, GREEN, MUTED, PRIMARY, RED, TEXT, ThinScrollbar,
                       apply_theme, enable_high_dpi, flat_button, pick_family, section)
 from version import __version__
 
 ON, OFF = "\u2611", "\u2610"
+# Renaming to Jellyfin's name is only right if Jellyfin has the right film.
+MATCHED = ("title_differs", "year_differs")
 MOVES = ("loose_movie", "season_folder", "stray")        # fixes that change a file's folder
 
 SHORT = {
@@ -191,6 +195,9 @@ class App:
         self.import_button = flat_button(bar, "Import TV...", lambda: ImportWindow(self, scrolled_tree), ui,
                                          primary=False)
         self.import_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.labels_button = flat_button(bar, "Labels...", lambda: TagWindow(self, scrolled_tree), ui,
+                                         primary=False)
+        self.labels_button.pack(side=tk.LEFT, padx=(8, 0))
         self.status = tk.Label(bar, bg="white", fg=MUTED, font=(ui, 11), anchor="w")
         self.status.pack(side=tk.LEFT, padx=12, fill=tk.X, expand=True)
         self.progress = ttk.Progressbar(bar, style="Red.Horizontal.TProgressbar",
@@ -246,6 +253,13 @@ class App:
         self.tell_button.pack(side=tk.RIGHT)
         self.renamed = []           # (old, new) not yet reported to Jellyfin
 
+        self.actions = actions
+        self.broken_row = tk.Frame(right, bg="white")
+        self.aside_button = flat_button(self.broken_row, "Move to set aside", self.set_aside, ui)
+        self.aside_button.pack(side=tk.LEFT)
+        self.delete_button = flat_button(self.broken_row, "Delete...", self.delete_chosen, ui, primary=False)
+        self.delete_button.pack(side=tk.LEFT, padx=8)
+
         # Full text of the clicked row; long names do not fit in the columns.
         self.full = tk.Text(right, height=4, font=(ui, 10), fg=MUTED, bg="white", relief="flat",
                             highlightthickness=0, wrap="char", state="disabled")
@@ -256,8 +270,10 @@ class App:
                                          ("name", "File now", 220, True), ("result", "Details", 230, True),
                                          ("year", "Year", 55, False), ("note", "Check first", 140, True)], ui)
         self.files.tag_configure("blocked", foreground=AMBER)
-        self.files.bind("<Button-1>", self.click_file)
-        self.files.bind("<space>", self.space_file)
+        bind_ticks(self.files,
+                   lambda row: row in self.changes and not self.changes[row].problem,
+                   lambda row: self.changes[row].old in self.ticked,
+                   self.set_tick, self.update_buttons)
         self.files.bind("<<TreeviewSelect>>", self.show_full)
         self.files.bind("<Double-1>", self.open_folder)
         self.hint = tk.Label(box, bg="white", fg=MUTED, font=(ui, 11), justify="center")
@@ -409,20 +425,37 @@ class App:
         fixable = self.code in fixes.FIXES
         title = dict(scan.CHECKS).get(self.code, "Files")
         self.heading.configure(text=title + ("  -  preview" if fixable else
-                                             "  -  list only, no automatic fix yet" if self.code else ""))
+                                             "  -  list only, no automatic fix yet"
+                                             if self.code and self.code != "broken" else ""))
+        if self.code == "stray":
+            self.heading.configure(text=title + "  -  tick or select files")
         self.files.heading("result", text="New folder" if self.code in MOVES else "New name" if fixable else "Details")
         columns = ("mark", "folder", "name", "result", "year", "note")
         self.details_button.pack_forget()
         self.fine_button.pack_forget()
+        self.broken_row.pack_forget()
+        self.apply_button.pack_forget()
+        if self.code in fixes.REMOVABLE:     # these have their own two buttons
+            self.broken_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0), after=self.actions)
         if self.code in review.CODES:
             self.fine_button.pack(side=tk.LEFT, padx=8, after=self.undo_button)
+        if fixable and self.code not in fixes.REMOVABLE:
+            self.apply_button.pack(side=tk.LEFT, before=self.all_button)
         if self.code == "course_nfo":
             self.heading.configure(text=title)
             self.details_button.pack(side=tk.LEFT, padx=8, after=self.undo_button)
         self.files.configure(displaycolumns=columns if self.code == "loose_movie" else
                              ("mark", "folder", "name", "result", "note") if fixable else
                              ("folder", "name", "result"))
-        self.plan = fixes.plan(self.code, [path for path, _ in rows]) if fixable else []
+        paths = [path for path, _ in rows]
+        fits = set()
+        if self.code in MATCHED:    # hidden because the length fits: the safest ones to rename
+            fits = {p for p, (_, why) in self.hidden.get(self.code, {}).items() if why == "length fits"}
+        self.fit_columns()
+        self.plan = fixes.plan(self.code, paths + sorted(fits)) if fixable else []
+        if self.code in MATCHED:
+            for change in self.plan:
+                change.note = "" if change.old in fits else ", ".join(filter(None, ["check the match", change.note]))
         # Renames of obvious mistakes start ticked; moves are chosen batch by batch.
         self.ticked = {c.old for c in self.plan if self.code == "no_dot" and not c.problem}
         if self.filter.get():
@@ -432,6 +465,19 @@ class App:
         if not rows and not self.hidden.get(self.code):
             self.hint.configure(text="Nothing to show.\nPress Scan library to check your folders.")
             self.hint.place(relx=0.5, rely=0.45, anchor="center")
+
+    def fit_columns(self):
+        """Share the width among the columns shown; Tk leaves the last one off the edge."""
+        fixed = {"mark": 34, "year": 55}
+        weights = {"folder": 140, "name": 230, "result": 230, "note": 160}
+        shown = self.files["displaycolumns"]
+        width = self.files.winfo_width()
+        if width < 200:             # not on screen yet
+            return
+        spare = width - sum(fixed.get(c, 0) for c in shown) - 4
+        total = sum(weights.get(c, 0) for c in shown)
+        for column in shown:
+            self.files.column(column, width=fixed.get(column) or spare * weights[column] // total)
 
     def fill_files(self):
         self.files.delete(*self.files.get_children())
@@ -446,12 +492,15 @@ class App:
             text = " ".join(texts).lower()
             return all(word in text for word in wanted)
 
+        hidden = self.hidden.get(self.code, {})
         if self.code in fixes.FIXES:
             for change in self.plan:
+                if change.old in hidden and not self.show_hidden.get():
+                    continue
                 new = os.path.basename(change.new)
                 if self.code in MOVES:
                     new = os.path.basename(os.path.dirname(change.new))
-                note = change.problem or change.note
+                note = change.problem or change.note or ("length fits" if change.old in hidden else "")
                 if self.code == "stray":
                     size = os.path.getsize(change.old) if os.path.exists(change.old) else 0
                     new = f"{scan.SET_ASIDE}  ({size / 1e9:.1f} GB)" if size >= 1e8 else scan.SET_ASIDE
@@ -461,19 +510,20 @@ class App:
                 row = self.files.insert("", "end", values=(mark, *split(change.old), new, change.year, note),
                                         tags=("blocked",) if change.problem else ())
                 self.changes[row] = change
-            total = len(self.plan)
+            total = sum(c.old not in hidden or self.show_hidden.get() for c in self.plan)
         else:
             rows = self.issues.get(self.code, [])
             for path, detail in rows:
                 if matches(scan.display_path(path, folders), detail):
                     self.files.insert("", "end", values=("", *split(path), detail, "", ""), tags=(path,))
             total = len(rows)
-            if self.show_hidden.get():
-                for path, (detail, why) in self.hidden.get(self.code, {}).items():
-                    if matches(scan.display_path(path, folders), detail, why):
-                        self.files.insert("", "end", values=("", *split(path), f"[{why}] {detail}", "", ""),
-                                          tags=(path,))
-                total += len(self.hidden.get(self.code, {}))
+        if self.show_hidden.get():
+            planned = {c.old for c in self.changes.values()}
+            for path, (detail, why) in hidden.items():
+                if path not in planned and matches(scan.display_path(path, folders), detail, why):
+                    self.files.insert("", "end", values=("", *split(path), f"[{why}] {detail}", "", ""),
+                                      tags=(path,))
+                    total += 1
         count = len(self.hidden.get(self.code, {}))
         if count:
             self.hidden_box.configure(text=f"Show {count} hidden")
@@ -519,6 +569,73 @@ class App:
             self.issues[self.code] = [(p, d) for p, d in rows if p not in paths]
         self.fill_checks()
 
+    # ---- broken videos and stray files
+    def chosen_paths(self):
+        """The ticked files; with nothing ticked, the highlighted rows."""
+        ticked = [c.old for c in self.selected_changes()]
+        if ticked:
+            return ticked
+        return [self.changes[row].old if row in self.changes else self.files.item(row, "tags")[0]
+                for row in self.files.selection()]
+
+    def still_removable(self):
+        paths = self.chosen_paths()
+        chosen = [p for p in paths if fixes.REMOVABLE[self.code](p)]
+        if len(chosen) < len(paths):
+            self.say(f"{len(paths) - len(chosen)} file(s) are gone or have changed; they are left alone. "
+                     "Scan again to refresh the list.", "warn")
+        return chosen
+
+    def name_list(self, paths):
+        folders = settings.folders(settings.load())
+        lines = [scan.display_path(p, folders) for p in paths[:8]]
+        if len(paths) > 8:
+            lines.append(f"... and {len(paths) - 8} more")
+        return "\n".join(lines)
+
+    def removed(self, paths, message):
+        """Take files that have left the library off the lists."""
+        gone = set(paths)
+        for code, rows in list(self.issues.items()):
+            self.issues[code] = [(p, d) for p, d in rows if p not in gone]
+        for rows in self.hidden.values():
+            for path in gone:
+                rows.pop(path, None)
+        if self.code != "stray":            # Jellyfin does not list stray files
+            self.renamed += [(path, None) for path in paths]
+        self.say(message, "done" if paths else "warn")
+        self.fill_checks()
+
+    def set_aside(self):
+        chosen = self.still_removable()
+        if not chosen or not messagebox.askyesno(
+                "Set aside", f"Move {len(chosen)} file(s) into {scan.SET_ASIDE}?\n\n{self.name_list(chosen)}\n\n"
+                "Undo last apply puts them back.", parent=self.root):
+            return
+        changes = fixes.plan("stray", chosen)
+
+        def finish(result):
+            done = [old for old, _ in result[1]]
+            self.removed(done, f"{len(done)} file(s) set aside.")
+
+        self.run(lambda: fixes.apply(changes, self.log_change), finish)
+
+    def delete_chosen(self):
+        chosen = self.still_removable()
+        if not chosen or not messagebox.askyesno(
+                "Delete for good", f"Permanently delete {len(chosen)} file(s)?\n\n{self.name_list(chosen)}\n\n"
+                "This cannot be undone.", icon="warning", default="no", parent=self.root):
+            return
+
+        def log(path, error):
+            name = os.path.basename(path)
+            self.events.put(("log", None, (f"Could not delete {name}: {error}", "error") if error
+                             else (f"Deleted {name}", "done")))
+
+        code = self.code
+        self.run(lambda: fixes.delete(code, chosen, log),
+                 lambda done: self.removed(done, f"{len(done)} file(s) deleted."))
+
     def show_full(self, _event=None):
         self.update_buttons()
         selection = self.files.selection()
@@ -544,19 +661,6 @@ class App:
         change = self.changes[row]
         self.ticked.add(change.old) if on else self.ticked.discard(change.old)
         self.files.set(row, "mark", ON if on else OFF)
-
-    def toggle(self, row):
-        if row in self.changes and not self.changes[row].problem:
-            self.set_tick(row, self.changes[row].old not in self.ticked)
-            self.update_buttons()
-
-    def click_file(self, event):
-        if self.files.identify_column(event.x) == "#1":
-            self.toggle(self.files.identify_row(event.y))
-
-    def space_file(self, _event):
-        for row in self.files.selection():
-            self.toggle(row)
 
     def toggle_all(self):
         """Tick or untick the listed rows. Rows with a "check first" note are never ticked here."""
@@ -587,9 +691,12 @@ class App:
 
         word = "move" if self.code in MOVES else "rename"
         self.apply_button.configure(text=f"Apply {count} {word}{'' if count == 1 else 's'}")
+        removable = self.chosen_paths() if self.code in fixes.REMOVABLE else []
         paths, hidden = self.review_selection()
         self.fine_button.configure(text="Show again" if hidden else "Looks fine")
         enable(self.fine_button, paths)
+        enable(self.aside_button, removable)
+        enable(self.delete_button, removable)
         enable(self.apply_button, count)
         enable(self.all_button, self.changes)
         enable(self.undo_button, journal)
@@ -597,6 +704,7 @@ class App:
         enable(self.scan_button, True)
         enable(self.import_button, True)
         enable(self.movie_button, True)
+        enable(self.labels_button, settings.load()["folders"])
         enable(self.times_button, settings.load()["api_key"])
         enable(self.settings_button, True)
 
@@ -664,7 +772,7 @@ class App:
 
         def finished(_):
             del self.renamed[:len(renames)]
-            self.say("Jellyfin was told about the renamed files. It may take a few minutes.", "done")
+            self.say("Jellyfin was told about the changed files. It may take a few minutes.", "done")
             if then:
                 then()
 

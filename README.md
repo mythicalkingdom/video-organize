@@ -42,7 +42,7 @@ Automatic fixes so far:
 - **Movie not in its own folder.** Moves each movie, with its NFO and subtitles,
   to `Title (Year) [tmdbid-N]/` inside the folder it is in now, using Jellyfin's
   identification. Unidentified movies keep their file name. Quality tags such as
-  `[dvd]` become Jellyfin version labels (` - dvd`). Nothing is ticked to start
+  `[dvd]` become Jellyfin version labels (` - [dvd]`); a bare `3D` in a name moves into the label (` - [3D]`). Nothing is ticked to start
   with: filter the list, tick a small batch, apply, and check the result before
   doing more. Rows with a "check first" note are only ticked one at a time.
   **Look at the Year column**: the folder name records Jellyfin's match, and a
@@ -78,12 +78,33 @@ Automatic fixes so far:
   folder yourself when you are sure. PDFs, such as course guidebooks, are kept.
 
 The other issues are listed for you to deal with. **Broken video** lists files
-under 1 MB, which have usually failed to copy or convert.
+under 1 MB, which have usually failed to copy or convert. Select rows there and
+**Move to set aside** (undoable, into `_set_aside`) or **Delete...** (permanent,
+after a confirmation). Then **Tell Jellyfin**. A file that has been replaced by a
+good one since the scan is left alone. **Stray files** have the same two
+buttons: they act on the ticked rows, or on the highlighted ones.
+
+**Name and title differ** and **Year differs** can also rename: tick rows and
+**Apply** to give the file Jellyfin's title, year and ID (and rename its own
+folder, if it has one). Renaming is only right if Jellyfin has the right film,
+so rows marked "check the match" are never ticked by **Select all**. **Show
+hidden** adds the rows whose length fits, which **Select all** does tick.
+
+**Ranges:** click a row, then Shift-click another to highlight everything
+between them (Ctrl-click adds single rows). Clicking the tick box of a
+highlighted row, or pressing Space, ticks them all; Shift-clicking a tick box
+does the range in one go.
 
 In those lists, select rows and press **Looks fine** to stop them being shown;
 **Show hidden** brings them into view, and **Show again** restores them. A scan
 also hides title and year differences where the file is about as long as the
 matched film. That is good evidence, not proof.
+
+**Labels** lists every `[label]` in your video file names, most used first. Pick
+one, type the spelling you want (for example `3D SBS` for `SBS`), untick any
+file to leave alone, and apply. Samba shares ignore a change of capitals
+(`DVD` to `dvd`), so the app renames through a temporary name. **Undo last apply** reverses it; then **Tell
+Jellyfin**. Markers written without brackets are not listed.
 
 **Check running times** (needs Jellyfin) finds movies matched to the wrong film,
 such as a remake in place of the original: it compares each file's length with

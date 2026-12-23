@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
@@ -22,6 +23,8 @@ JOURNAL_DIR = os.path.join(settings.DATA_DIR, "journal")
 QUALITY = re.compile(r"\s*-?\s*\[([^\]]*(?:dvd|blu[ -]?ray|720|1080|2160|4k|uhd|3d|sbs|tab|mvc)[^\]]*)\]", re.I)
 PART = re.compile(r"(?<![a-z])(part|pt|disc|disk|cd)[ _.-]?(\d+[a-d]?|[ivx]+)(?![a-z0-9])", re.I)
 EXTRA = re.compile(r"[ _.-](trailer|sample|featurette|extra)$", re.I)
+# The same, written without brackets: "Shrek 3 3D". Losing it would hide which copy is 3D.
+BARE_FORMAT = re.compile(r"(?<![a-z0-9])(3d|sbs|tab|mvc|720p|1080p|2160p)(?![a-z0-9])", re.I)
 FORMAT_WORDS = {"3d", "sbs", "tab", "mvc", "720p", "1080p"}
 # What may follow a video's name in the name of a file that belongs to it.
 COMPANION = re.compile(r"(-(poster|fanart|thumb|banner|logo|backdrop))?(\.[a-z]{2,3})?(\.(forced|sdh|default))?"
@@ -69,7 +72,8 @@ def check(old, new, folders=None):
     above, folder = os.path.split(parent)
     if os.path.dirname(old) == parent and os.path.basename(old).lower() == name.lower():
         # Only the capitals change, so the "taken" name is normally the file itself.
-        return "new name is taken" if os.path.exists(new) and not os.path.samefile(old, new) else ""
+        # Read the listing; looking the new spelling up would upset a Samba mount (see rename).
+        return "new name is taken" if name in os.listdir(parent) else ""
     existing = folders.names(above).get(folder.lower())
     if existing and existing != folder:
         return f"folder '{existing}' differs only in capitals"
@@ -136,11 +140,33 @@ def jellyfin_items(types=("Movie", "Video", "MusicVideo")):
     return _snapshot[1]
 
 
+def split_format(stem, keep=""):
+    """(name without format markers, label) for a movie file name.
+
+    Markers may be bracketed ("[3D MVC]") or bare ("Shrek 3 3D"). keep is a title
+    whose own words are not markers.
+    """
+    words = [w for group in QUALITY.findall(stem) for w in group.split()]
+    plain = QUALITY.sub("", stem)
+    bare = BARE_FORMAT.findall(plain)
+    if "3d" not in (w.lower() for w in bare):       # "tab" alone is an ordinary word
+        bare = [w for w in bare if w.lower() not in ("sbs", "tab", "mvc")]
+    own = {w.lower() for w in BARE_FORMAT.findall(keep)}
+    bare = [w for w in bare if w.lower() not in own]
+    if bare:
+        drop = {w.lower() for w in bare}
+        # Each marker goes with the separator before it; others in the name stay.
+        plain = re.sub(r"[ _.-]*" + BARE_FORMAT.pattern,
+                       lambda m: "" if m[1].lower() in drop else m[0], plain, flags=re.I)
+    label = " ".join({w.lower(): w for w in words + bare}.values())
+    return plain.strip(" -_."), label
+
+
 def movie_target(path, item):
     """(folder name, version label, id tag, note) for a movie file."""
     stem = os.path.splitext(os.path.basename(path))[0]
-    label = " ".join(QUALITY.findall(stem))
-    plain = QUALITY.sub("", stem).strip(" -_")
+    ids_title = (item or {}).get("Name", "") if (item or {}).get("ProviderIds") else ""
+    plain, label = split_format(stem, ids_title)
     ids = (item or {}).get("ProviderIds") or {}
     tag = (f"[tmdbid-{ids['Tmdb']}]" if ids.get("Tmdb") else
            f"[imdbid-{ids['Imdb']}]" if ids.get("Imdb") else "")
@@ -192,7 +218,7 @@ def plan_movie_folders(paths):
         # A remake is easy to pick by mistake when the file name has no year.
         if year and not scan.YEAR.search(stem) and len(years[tuple(scan.words(item["Name"]))]) > 1:
             note = ", ".join(filter(None, [note, "title has two years"]))
-        base = f"{folder} - {label}" if label else folder
+        base = f"{folder} - [{label}]" if label else folder
         new = os.path.join(parent, folder, base + ext.lower())
         change = Change(old, new, note=note, year=str(year or ""))
         if (item or {}).get("PartPaths") or PART.search(stem):
@@ -354,6 +380,86 @@ def plan_show_names(paths):
     return changes
 
 
+# ---- name a movie after what Jellyfin says it is
+def plan_jellyfin_names(paths):
+    """Title, year and ID from Jellyfin. A folder that belongs to the movie is renamed with it."""
+    known, folders = jellyfin_items(), Folders()
+    changes, targets = [], set()
+    for old in paths:
+        if not folders.has(old):
+            continue
+        parent, filename = os.path.split(old)
+        stem, ext = os.path.splitext(filename)
+        item = known.get(old)
+        name, label, tag, note = movie_target(old, item)
+        if os.path.isdir(old) or not tag or item.get("PartPaths"):
+            why = ("a folder: rename it by hand" if os.path.isdir(old) else
+                   "one of several parts: rename by hand" if tag else "not identified in the last scan")
+            changes.append(Change(old, old, why))
+            continue
+        base = f"{name} - [{label}]" if label else name
+        entries = sorted(folders.names(parent).values())
+        videos = [n for n in entries if scan.is_video(n)]
+        folder_words = scan.words(split_format(os.path.basename(parent))[0])
+        own = folder_words == scan.words(split_format(stem)[0])
+        folder = os.path.join(os.path.dirname(parent), name) if own else parent
+        change = Change(old, os.path.join(folder, base + ext.lower()), year=str(item.get("ProductionYear") or ""),
+                        note=", ".join(what for what, found in (("title changes", "title differs"),
+                                                                 ("year changes", "year differs"))
+                                       if found in note), tidy=folder != parent)
+        if folder != parent and len(videos) == 1:       # everything in its folder goes along
+            if any(os.path.isdir(os.path.join(parent, n)) for n in entries):
+                change.problem = "its folder has subfolders: rename by hand"
+            change.extras = [(os.path.join(parent, n), os.path.join(
+                folder, base + n[len(stem):] if n.startswith(stem) else n)) for n in entries if n != filename]
+        else:
+            change.extras = [(os.path.join(parent, n), os.path.join(folder, base + rest))
+                             for n, rest in companions(old, folders)]
+        if change.new == old:
+            change.problem = "already has Jellyfin's name"
+        change.problem = change.problem or check(old, change.new, folders)
+        if not change.problem and change.new.lower() in targets:
+            change.problem = "another file would get the same name"
+        targets.add(change.new.lower())
+        changes.append(change)
+    return changes
+
+
+# ---- removing broken videos and stray files
+def still_broken(path):
+    """False once a good file has replaced the one the scan found."""
+    try:
+        return not os.path.islink(path) and os.path.isfile(path) and os.path.getsize(path) < scan.TOO_SMALL
+    except OSError:
+        return False
+
+
+def still_stray(path):
+    """A leftover that is still there, never a video or a video's companion."""
+    return (not os.path.islink(path) and os.path.isfile(path) and not scan.is_video(path)
+            and os.path.splitext(path)[1].lower() not in scan.SIDECAR_EXT)
+
+
+REMOVABLE = {"broken": still_broken, "stray": still_stray}      # check code -> may it still go?
+
+
+def delete(code, paths, log=lambda path, error: None):
+    """Delete for good; there is no undo. Returns the files deleted."""
+    deleted = []
+    for path in paths:
+        error = ""
+        if not REMOVABLE[code](path):
+            error = "it is gone, or is no longer what the scan found"
+        else:
+            try:
+                os.remove(path)
+                deleted.append(path)
+            except OSError as failure:
+                error = failure.strerror
+        log(path, error)
+    return deleted
+
+
 # ---- leading "A", "An" or "The"
 def plan_articles(paths):
     """Rename movie folders and files and show folders. A movie folder's files go with it."""
@@ -384,6 +490,8 @@ def plan_articles(paths):
 
 
 FIXES = {
+    "title_differs": plan_jellyfin_names,
+    "year_differs": plan_jellyfin_names,
     "article": plan_articles,
     "stray": plan_stray,
     "show_name": plan_show_names,
@@ -400,11 +508,43 @@ def plan(code, paths):
 
 
 # ---- apply and undo
+def rename(old, new, via=""):
+    """os.rename, going through the name via when one is given.
+
+    Samba shares ignore a rename that changes only capitals, so those take two steps.
+    """
+    if not via:
+        os.rename(old, new)
+        return
+    os.rename(old, via)
+    try:
+        _finish_rename(via, new)
+    except OSError:
+        _finish_rename(via, old)
+        raise
+
+
+def _finish_rename(via, new, pauses=(0, 1.5)):
+    """Rename via to new, and see that it happened.
+
+    If something has recently looked the new spelling up, a Linux Samba mount can
+    take it for the same file and report success while doing nothing. Nothing
+    here looks it up (see check), and the listing shows whether it worked.
+    """
+    folder, name = os.path.split(new)
+    for pause in pauses:
+        time.sleep(pause)
+        os.rename(via, new)
+        if name in os.listdir(folder):
+            return
+    raise OSError(0, "the share ignored the change of capitals; try again in a while")
+
+
 def apply(changes, log=lambda change, error: None):
     """Move files, recording each step first. Returns (journal file or None, videos moved)."""
     os.makedirs(JOURNAL_DIR, mode=0o700, exist_ok=True)
     journal = os.path.join(JOURNAL_DIR, datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f") + ".jsonl")
-    done = []
+    done, temporary = [], []
     with open(journal, "x", encoding="utf-8") as f:
 
         def record(**step):
@@ -426,10 +566,15 @@ def apply(changes, log=lambda change, error: None):
                 record(mkdir=folder)
                 os.mkdir(folder)
             parent = os.path.dirname(new)
-            record(old=old, new=new)
-            os.rename(old, new)
-            if old.lower() == new.lower() and os.path.basename(new) not in os.listdir(parent):
-                raise OSError(0, "the drive or share ignored the change of capitals")
+            via = ""
+            if old.lower() == new.lower():
+                via = old + ".renaming"
+                if os.path.exists(via):
+                    raise OSError(0, f"'{os.path.basename(via)}' is in the way")
+            record(old=old, new=new, **({"via": via} if via else {}))
+            if via:
+                temporary.append(via)
+            rename(old, new, via)
 
         for change in changes:
             error = ""
@@ -448,7 +593,7 @@ def apply(changes, log=lambda change, error: None):
             except OSError as failure:
                 error = failure.strerror
             log(change, error)
-    if not done:
+    if not done and not any(map(os.path.exists, temporary)):    # else undo must still be able to help
         os.remove(journal)
         return None, done
     return journal, done
@@ -522,13 +667,20 @@ def undo(journal, log=lambda change, error: None):
             except OSError:
                 pass                    # not empty (Jellyfin may have added files)
             continue
-        old, new = step["old"], step["new"]
-        if os.path.exists(old) and not os.path.exists(new):
+        old, new, via = step["old"], step["new"], step.get("via", "")
+        if via and os.path.exists(via):     # interrupted halfway
+            os.rename(via, old)
+            done.append((new, old))
+            continue
+        if via:                             # "old" and "new" are one file to a Samba share
+            if os.path.basename(new) not in os.listdir(os.path.dirname(new)):
+                continue
+        elif os.path.exists(old) and not os.path.exists(new):
             continue                    # recorded but never moved
         error = check(new, old)
         if not error:
             try:
-                os.rename(new, old)
+                rename(new, old, new + ".renaming" if via else "")
                 done.append((new, old))
             except OSError as failure:
                 error = failure.strerror

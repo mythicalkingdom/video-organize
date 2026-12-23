@@ -15,6 +15,7 @@ import movie_import  # noqa: E402
 import review  # noqa: E402
 import runtimes  # noqa: E402
 import scan  # noqa: E402
+import tags  # noqa: E402
 
 
 class FixTests(unittest.TestCase):
@@ -78,9 +79,9 @@ class FixTests(unittest.TestCase):
         item = {"Name": "Heat", "ProductionYear": 1995, "ProviderIds": {"Tmdb": "949"}}
         change, = self.movies([video], {video: item})
         folder = os.path.join(self.dir, "general", "Heat (1995) [tmdbid-949]")
-        self.assertEqual(change.new, os.path.join(folder, "Heat (1995) [tmdbid-949] - dvd.mp4"))
+        self.assertEqual(change.new, os.path.join(folder, "Heat (1995) [tmdbid-949] - [dvd].mp4"))
         journal, _ = fixes.apply([change])
-        self.assertEqual(sorted(os.listdir(folder)), [f"Heat (1995) [tmdbid-949] - dvd{e}"
+        self.assertEqual(sorted(os.listdir(folder)), [f"Heat (1995) [tmdbid-949] - [dvd]{e}"
                                                       for e in (".en.srt", ".mp4", ".nfo")])
         fixes.undo(journal)
         self.assertFalse(os.path.exists(folder))
@@ -364,6 +365,92 @@ class FixTests(unittest.TestCase):
             here = os.path.join(local, "movies", "a.mp4")
             self.assertEqual(jf.local_path("/media/sdb2/movies/a.mp4"), os.path.normpath(here))
             self.assertEqual(jf.server_path(os.path.normpath(here)), "/media/sdb2/movies/a.mp4")
+
+    def test_delete_only_what_is_still_broken(self):
+        bad = self.make("tv/A/Season_01/A S01E01.mp4")
+        good = self.make("tv/A/Season_01/A S01E02.mp4", "x" * scan.TOO_SMALL)
+        self.assertEqual(fixes.delete("broken", [bad, good, bad + ".gone"]), [bad])
+        self.assertEqual((os.path.exists(bad), os.path.exists(good)), (False, True))
+        old, guide = self.make("tv/A/x.bak"), self.make("tv/A/guide.pdf")
+        self.assertEqual(fixes.delete("stray", [old, guide, good]), [old])
+
+    def test_rename_to_jellyfin_name_and_undo(self):
+        loose = self.make("m/Horror of the Zombies (1974) - [dvd].mp4")
+        self.make("m/Horror of the Zombies (1974) - [dvd].srt")
+        other = self.make("m/Other.mp4")
+        owned = self.make("m/Vice Versa (1946)/Vice Versa (1946).mp4")
+        self.make("m/Vice Versa (1946)/folder.jpg")
+        known = {loose: {"Name": "Tower of Evil", "ProductionYear": 1972, "ProviderIds": {"Tmdb": "1"}},
+                 owned: {"Name": "Vice Versa", "ProductionYear": 1948, "ProviderIds": {"Tmdb": "2"}}}
+        real = fixes.jellyfin_items
+        fixes.jellyfin_items = lambda: known
+        self.addCleanup(setattr, fixes, "jellyfin_items", real)
+        changes = fixes.plan("title_differs", [loose, owned, other])
+        self.assertEqual([c.note for c in changes[:2]], ["title changes, year changes", "year changes"])
+        self.assertTrue(changes[2].problem)
+        journal, done = fixes.apply(changes[:2])
+        root = os.path.join(self.dir, "m")
+        new = "Vice Versa (1948) [tmdbid-2]"
+        self.assertEqual(sorted(os.listdir(os.path.join(root, new))), [f"{new}.mp4", "folder.jpg"])
+        self.assertTrue(os.path.isfile(os.path.join(root, "Tower of Evil (1972) [tmdbid-1] - [dvd].srt")))
+        self.assertFalse(os.path.exists(os.path.dirname(owned)))
+        fixes.undo(journal)
+        self.assertTrue(os.path.isfile(loose) and os.path.isfile(owned))
+
+    def test_3d_marker_is_kept_as_a_label(self):
+        item = {"Name": "Shrek the Third", "ProductionYear": 2007, "ProviderIds": {"Tmdb": "810"}}
+        self.assertEqual(fixes.movie_target("/m/Shrek 3 3D.mkv", item)[1], "3D")
+        self.assertEqual(fixes.movie_target("/m/Shrek 3 3D-TAB 1080p.mkv", item)[1], "3D TAB 1080p")
+        self.assertEqual(fixes.movie_target("/m/Shrek 3 3D - [3D MVC].mkv", item)[1], "3D MVC")
+        self.assertEqual(fixes.movie_target("/m/Shrek 3 3D 3D-TAB.mkv", item)[1], "3D TAB")
+        self.assertEqual(fixes.split_format("Shrek 3 3D-TAB 1080p"), ("Shrek 3", "3D TAB 1080p"))
+        self.assertEqual(fixes.split_format("Keeping Tab"), ("Keeping Tab", ""))
+        self.assertEqual(fixes.split_format("Artist - Song 3D"), ("Artist - Song", "3D"))
+        self.assertEqual(fixes.split_format("Song - 3D - Live"), ("Song - Live", "3D"))
+        self.assertEqual(movie_import.guess("x/Shrek 3 3D.mkv"), ("Shrek 3", None, "3D"))
+        self.assertEqual(fixes.movie_target("/m/Unknown 3D.mkv", None)[:2], ("Unknown", "3D"))
+
+    def test_respell_a_label_and_undo(self):
+        a = self.make("m/A [tmdbid-1] - [SBS].mkv")
+        self.make("m/A [tmdbid-1] - [SBS].srt")
+        b = self.make("m/B - [SBS].mkv")
+        self.make("m/B - [3D SBS].mkv")
+        root = os.path.join(self.dir, "m")
+        found = tags.find([root])
+        self.assertEqual(sorted(found), ["3D SBS", "SBS"])
+        changes = tags.plan(found["SBS"], "SBS", tags.clean("[3D SBS]"))
+        self.assertEqual([bool(c.problem) for c in changes], [False, True])
+        journal, done = fixes.apply(changes[:1])
+        self.assertTrue(os.path.isfile(os.path.join(root, "A [tmdbid-1] - [3D SBS].srt")))
+        self.assertTrue(os.path.isfile(b))
+        fixes.undo(journal)
+        self.assertTrue(os.path.isfile(a))
+
+    def test_capitals_only_change_goes_through_a_temporary_name(self):
+        old = self.make("m/A - [DVD].mp4")
+        new = os.path.join(self.dir, "m", "A - [dvd].mp4")
+        journal, done = fixes.apply(tags.plan([old], "DVD", "dvd"))
+        self.assertEqual(done, [(old, new)])
+        with open(journal) as f:
+            self.assertIn('"via"', f.read())
+        self.assertEqual(os.listdir(os.path.dirname(new)), ["A - [dvd].mp4"])
+        self.assertEqual(fixes.undo(journal), [(new, old)])
+        self.assertEqual(os.listdir(os.path.dirname(new)), ["A - [DVD].mp4"])
+
+    def test_capitals_rename_retries_when_the_share_does_nothing(self):
+        old = self.make("m/a.mp4")
+        new = os.path.join(self.dir, "m", "A.mp4")
+        real, calls = os.rename, []
+
+        def stale(src, dst):        # the share: the first second step is silently ignored
+            calls.append(dst)
+            if calls.count(new) != 1 or dst != new:
+                real(src, dst)
+
+        os.rename = stale
+        self.addCleanup(setattr, os, "rename", real)
+        fixes.rename(old, new, old + ".renaming")
+        self.assertEqual(os.listdir(os.path.dirname(new)), ["A.mp4"])
 
     def test_scan_without_jellyfin(self):
         files = [self.make("movies/Onemp4"), self.make("movies/Two.mp4"),

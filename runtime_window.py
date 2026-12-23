@@ -8,6 +8,7 @@ import runtimes
 import scan
 import settings
 from jellyfin import Jellyfin
+from ticks import bind_ticks
 from tk_style import MUTED, flat_button, section
 
 ON, OFF = "\u2611", "\u2610"
@@ -42,7 +43,9 @@ class RuntimeWindow(tk.Toplevel):
         self.tree = scrolled_tree(box, [("mark", "", 34, False), ("file", "File", 250, True),
                                         ("minutes", "Min", 50, False), ("now", "Matched now", 250, True),
                                         ("best", "Better match", 250, True), ("verdict", "Result", 200, True)], ui)
-        self.tree.bind("<Button-1>", self.click)
+        bind_ticks(self.tree, lambda row: bool(self.tree.set(row, "mark")),
+                   lambda row: self.tree.set(row, "mark") == ON,
+                   lambda row, on: self.tree.set(row, "mark", ON if on else OFF), self.buttons)
         self.tree.bind("<<TreeviewSelect>>", self.show_full)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.buttons()
@@ -103,12 +106,6 @@ class RuntimeWindow(tk.Toplevel):
             self.buttons()
 
         self.run(lambda: runtimes.check(Jellyfin(cfg), cfg, progress), finish)
-
-    def click(self, event):
-        row = self.tree.identify_row(event.y)
-        if self.tree.identify_column(event.x) == "#1" and self.tree.set(row, "mark"):
-            self.tree.set(row, "mark", OFF if self.tree.set(row, "mark") == ON else ON)
-            self.buttons()
 
     def show_full(self, _event=None):
         if self.tree.selection():
