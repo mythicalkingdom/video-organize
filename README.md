@@ -1,0 +1,91 @@
+# Video Organize
+
+Finds naming and organization problems in a video library, previews the fixes,
+applies them and can undo them. It works on its own; Jellyfin is optional.
+
+## Requirements
+
+Python 3.10 or newer with Tk, and nothing else to install.
+
+- Debian/Ubuntu: `sudo apt install python3-tk`
+- Windows: the python.org installer includes Tk
+
+## Use
+
+    python3 video_organize_gui.py
+
+1. **Settings**: add your video folders and say what each holds:
+   `movies`, `tv` (one folder per show) or `courses` (lecture series).
+2. Optionally give the Jellyfin address and an API key (Dashboard > API Keys).
+   This adds checks that compare file names with how Jellyfin identified them.
+   If the server sees the files under other paths, fill in the folder mapping,
+   for example `/srv/media/ => Z:\` or `/media/sdb2/ => /media/`.
+3. **Scan library.** Scanning changes nothing.
+4. Pick an issue. Where there is an automatic fix, the list is a preview of old
+   and new names; untick what you do not want, then **Apply**.
+5. **Undo last apply** restores the old names. **Tell Jellyfin** asks the server
+   to pick up the renamed files. Changes add up until you press it, and closing
+   the window with unsent changes asks what to do.
+
+**Jellyfin is not up to date immediately.** After a rename or move it needs time
+to notice, and the more files changed, the longer it takes (seconds for one
+file, possibly many minutes for a large batch). Until it has finished, pressing
+play on an old entry fails with a playback error. Wait, then reload the page. The
+file is not damaged.
+
+Before large changes, make a backup in Jellyfin (Dashboard > Backups): moving or
+renaming files can lose watched marks and manual identification.
+
+Automatic fixes so far:
+
+- **Missing dot before the extension.**
+- **Movie not in its own folder.** Moves each movie, with its NFO and subtitles,
+  to `Title (Year) [tmdbid-N]/` inside the folder it is in now, using Jellyfin's
+  identification. Unidentified movies keep their file name. Quality tags such as
+  `[dvd]` become Jellyfin version labels (` - dvd`). Nothing is ticked to start
+  with: filter the list, tick a small batch, apply, and check the result before
+  doing more. Rows with a "check first" note are only ticked one at a time.
+  **Look at the Year column**: the folder name records Jellyfin's match, and a
+  remake picked by mistake is not always flagged. Correct it in Jellyfin
+  (Identify) and scan again before moving that file.
+
+- **Episode without SxxEyy.** `Show Episode 05 Title` in a `Season_02` folder
+  becomes `Show S02E05 Title`; a course file with `Lect14` becomes
+  `Course Folder S01E14`. Files with no episode number in the name are left.
+
+- **Wrong season folder.** Moves the episode to the season its file name says,
+  and removes the old season folder if that leaves it empty.
+
+- **Show name inconsistent.** Gives every episode of a show the same start:
+  the most common spelling, with spaces rather than underscores. Cosmetic, so
+  apply it only where you care; filter by show.
+
+- **Course details.** For The Great Courses. **Get course details** finds
+  each course's page on their shop (or you paste the address, or use a page
+  saved from your browser), checks the course number against `(TGC1234)` in the
+  folder name, previews, and writes `tvshow.nfo`, lecture NFOs and the course
+  picture (`fanart.jpg`, `folder.jpg`). An existing NFO is updated when the page
+  has more (full overview, professor, running time); other fields in it are
+  kept and the earlier file is saved as `.old`. **Update
+  Jellyfin** sets each title and description from the NFO files. Avoid Jellyfin's
+  "Replace all metadata" on these courses: it puts the file names back as titles.
+
+The other issues are listed for you to deal with.
+
+Command line scan only: `python3 scan.py`
+
+## Files it writes
+
+- `~/.video_organize.json`: settings, including the API key (keep it private)
+- `~/video_organize_data/scan-DATE/`: `report.md`, `issues.csv`, a copy of the
+  NFO files and, with Jellyfin, a snapshot of its items, IDs, watched marks,
+  collections and playlists. Old scans can be deleted.
+- `~/video_organize_data/journal/`: what was renamed, used by Undo
+
+## Adding a check or a fix
+
+- Check: add `(code, description)` to `CHECKS` in `scan.py` and call
+  `add(code, path, detail)` in `find_issues`.
+- Fix: in `fixes.py`, write a function from a path to the corrected path and add
+  it to `FIXES` under the check's code. Preview, apply and undo then work.
+- Tests: `python3 -m unittest discover tests`

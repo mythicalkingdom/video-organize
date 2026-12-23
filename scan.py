@@ -1,0 +1,366 @@
+"""Check the video folders (and Jellyfin, if set up) and list what could be cleaned up.
+
+Read-only: nothing in the video folders or in Jellyfin is changed.
+
+    python3 scan.py
+"""
+
+import csv
+import datetime
+import json
+import os
+import re
+import tarfile
+import xml.etree.ElementTree as ET
+from collections import Counter, defaultdict
+
+import settings
+from jellyfin import Jellyfin
+DATA_DIR = settings.DATA_DIR
+
+VIDEO_EXT = {".mp4", ".mkv", ".m4v", ".mpg", ".mpeg", ".avi", ".mov", ".webm", ".vob", ".ts", ".iso"}
+SIDECAR_EXT = {".nfo", ".srt", ".sub", ".idx", ".ass", ".jpg", ".jpeg", ".png", ".webp"}
+EXTRA_DIRS = {"extras", "featurettes", "trailers", "behind the scenes", "deleted scenes",
+              "interviews", "shorts", "scenes", "samples", "backdrops", "theme-music"}
+
+NO_DOT = re.compile(r"[^./](mp4|mkv|m4v|mpg)$", re.I)
+EPISODE = re.compile(r"(?<![a-z0-9])S(\d{1,4}) ?E(\d{1,4})", re.I)
+SEASON_DIR = re.compile(r"^Season[ _](\d{1,4})$", re.I)
+YEAR = re.compile(r"\((19\d\d|20\d\d)\)")
+THREE_D = re.compile(r"(?<![a-z0-9])3D(?![a-z0-9])", re.I)
+VERSION_TAG = re.compile(r"\s*-?\s*\[[^\]]*\]")
+
+# (code, description) in the order they are reported.
+CHECKS = [
+    ("no_dot", "Video is missing the dot before its extension"),
+    ("not_in_jellyfin", "Video on disk that Jellyfin does not list"),
+    ("gone", "Jellyfin lists a file that is not on disk"),
+    ("unidentified", "Movie or series with no online ID (not identified)"),
+    ("title_differs", "File name and Jellyfin title look different (check identification)"),
+    ("year_differs", "Year in file name differs from Jellyfin"),
+    ("duplicate", "Same movie (both 2D or both 3D) identified more than once"),
+    ("loose_movie", "Movie shares a folder with other movies"),
+    ("episode_name", "Episode file name has no SxxEyy"),
+    ("season_folder", "Episode season does not match its folder"),
+    ("episode_differs", "Jellyfin season/episode differs from the file name"),
+    ("show_name", "Episode file name differs from the rest of its show"),
+    ("course_nfo", "Course lecture NFO missing, broken or empty"),
+    ("bad_char", "Name has a character Windows and Samba cannot use"),
+    ("stray", "File that is neither a video nor a recognised companion"),
+]
+
+
+class ScanError(Exception):
+    pass
+
+
+def display_path(path, folders):
+    """Path starting at the name of the configured folder, e.g. tv/Show/file."""
+    for root, _ in folders:
+        if path.startswith(root + os.sep):
+            return os.path.relpath(path, os.path.dirname(root))
+    return path
+
+
+def words(text):
+    text = VERSION_TAG.sub("", YEAR.sub("", text)).lower().replace("&", "and")
+    return [w for w in re.findall(r"[a-z0-9]+", text) if w not in ("the", "a", "an")]
+
+
+def titles_match(filename, title):
+    a, b = "".join(words(filename)), "".join(words(title))
+    return not a or not b or a in b or b in a
+
+
+SMALL_WORDS = {"a", "an", "and", "are", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with"}
+
+
+def clean_prefix(prefix):
+    """The show name part of an episode file name, with plain spaces."""
+    text = prefix.replace("_", " ")
+    if " " not in text.strip(" ."):
+        text = text.replace(".", " ")
+    return re.sub(r"\s+", " ", text).strip(" -.")
+
+
+def show_name(prefixes, folder):
+    """The name the files of one show should start with, or None if they already agree.
+
+    prefixes is a Counter of what comes before SxxEyy in each file name.
+    """
+    if len({p.strip(" -_") for p in prefixes}) < 2:
+        return None
+    spellings = defaultdict(Counter)            # lower case -> spelling -> files
+    for prefix, count in prefixes.items():
+        text = clean_prefix(prefix)
+        if text:
+            spellings[text.lower()][text] += count
+    if not spellings:
+        return None
+    wanted = clean_prefix(folder)
+    same = max(spellings.items(), key=lambda s: (sum(s[1].values()), s[0] == wanted.lower()))[1]
+    best = max(same, key=lambda text: (same[text], text == wanted)).split(" ")
+    for i, word in enumerate(best):             # "Night live" -> "Night Live"
+        if word.islower() and word not in SMALL_WORDS:
+            best[i] = next((t.split(" ")[i] for t in same if not t.split(" ")[i].islower()), word)
+    return " ".join(best)
+
+
+def walk(roots):
+    for root in roots:
+        if not os.path.isdir(root):
+            raise ScanError(f"{root} is not available - is the drive or share connected?")
+
+        def fail(error):
+            raise ScanError(f"Could not read {error.filename}: {error.strerror}")
+
+        for folder, dirs, files in os.walk(root, onerror=fail):
+            dirs.sort()
+            for name in sorted(files):
+                yield os.path.join(folder, name)
+
+
+def is_video(path):
+    return os.path.splitext(path)[1].lower() in VIDEO_EXT or bool(NO_DOT.search(path))
+
+
+def is_extra(path):
+    return any(part.lower() in EXTRA_DIRS for part in path.split(os.sep)[:-1])
+
+
+def find_issues(files, folder_list, snapshot=None, jf=None):
+    """folder_list is [(path, kind)]; without a snapshot the Jellyfin checks are skipped."""
+    issues = []
+    items = snapshot["items"] if snapshot else []
+
+    def under(*kinds):
+        return tuple(root + os.sep for root, kind in folder_list if kind in kinds)
+
+    def show_folder(path):
+        root = next(r for r, _ in folder_list if path.startswith(r + os.sep))
+        return os.path.join(root, os.path.relpath(path, root).split(os.sep)[0])
+
+    def add(code, path, detail=""):
+        issues.append((code, path, detail))
+
+    videos = [f for f in files if is_video(f)]
+    on_disk = set(files)
+    known = {}                                  # local file path -> Jellyfin item
+    folders = []                                # series folders and disc folders
+    for item in items:
+        if item.get("LocationType") == "Virtual" or not item.get("Path"):
+            continue
+        path = jf.local_path(item["Path"])
+        item["local"] = path
+        if item["Type"] in ("Movie", "Episode", "Video", "MusicVideo"):
+            known[path] = item
+            for source in item.get("MediaSources") or []:
+                if source.get("Path"):
+                    known.setdefault(jf.local_path(source["Path"]), item)
+            for part in item.get("PartPaths") or []:
+                known.setdefault(jf.local_path(part), item)
+
+    scanned = under(*settings.KINDS)
+    if known and videos and not on_disk.intersection(known):
+        raise ScanError("None of the files Jellyfin lists are in your folders. "
+                        "Check the folder mapping in Settings.")
+    for path, item in sorted(known.items()):
+        if path.startswith(scanned) and path not in on_disk:
+            if os.path.isdir(path):
+                folders.append(path + os.sep)
+            else:
+                add("gone", path, item["Name"])
+
+    for path in videos:
+        if NO_DOT.search(path):
+            add("no_dot", path, "add the '.'")
+        if snapshot and path not in known and not is_extra(path) and not path.startswith(tuple(folders)):
+            add("not_in_jellyfin", path)
+
+    # Identification
+    movies_by_id = defaultdict(set)
+    for item in items:
+        path = item.get("local", "")
+        if not path.startswith(scanned) or item["Type"] not in ("Movie", "Series"):
+            continue
+        ids = item.get("ProviderIds") or {}
+        real = {k: v for k, v in ids.items() if k in ("Tmdb", "Imdb", "Tvdb")}
+        if path.startswith(under("courses")):
+            continue
+        if not real:
+            add("unidentified", path, item["Name"])
+            continue
+        stem = os.path.basename(path)
+        if item["Type"] == "Movie":
+            stem = os.path.splitext(stem)[0]
+            # A 3D copy beside a 2D copy is intended, so they are counted apart.
+            movies_by_id[real.get("Tmdb") or real.get("Imdb"), bool(THREE_D.search(path))].add(path)
+        year = YEAR.search(stem)
+        if year and item.get("ProductionYear") and abs(int(year[1]) - item["ProductionYear"]) > 1:
+            add("year_differs", path, f"Jellyfin: {item['Name']} ({item['ProductionYear']})")
+        title = re.sub(r"[ _](19|20)\d\d$", "", stem)
+        if not titles_match(title, item["Name"]) and not titles_match(title, item.get("OriginalTitle") or item["Name"]):
+            add("title_differs", path, f"Jellyfin: {item['Name']} ({item.get('ProductionYear') or '?'})")
+
+    for same in movies_by_id.values():
+        if len(same) > 1:
+            for path in sorted(same):
+                others = sorted(display_path(p, folder_list) for p in same if p != path)
+                add("duplicate", path, "also: " + "; ".join(others))
+
+    # One folder per movie
+    by_folder = defaultdict(list)
+    for path in videos:
+        if path.startswith(under("movies")) and not is_extra(path):
+            by_folder[os.path.dirname(path)].append(path)
+    for folder, inside in by_folder.items():
+        titles = {tuple(words(os.path.splitext(os.path.basename(p))[0])) for p in inside}
+        if len(titles) > 1:
+            for path in inside:
+                add("loose_movie", path, f"{len(inside)} videos in {display_path(folder, folder_list)}")
+
+    # Episodes
+    prefixes = defaultdict(Counter)
+    episodes = []
+    for path in videos:
+        if not path.startswith(under("tv", "courses")):
+            continue
+        parts = path.split(os.sep)
+        show, name = show_folder(path), parts[-1]
+        match = EPISODE.search(name)
+        if not match:
+            add("episode_name", path)
+            continue
+        season, number = int(match[1]), int(match[2])
+        prefix = name[:match.start()]
+        prefixes[show][prefix] += 1
+        episodes.append((path, show, prefix))
+        folder = SEASON_DIR.match(parts[-2])
+        if folder and int(folder[1]) != season:
+            add("season_folder", path, f"folder says season {int(folder[1])}")
+        item = known.get(path)
+        if item and item["Type"] == "Episode":
+            js, jn = item.get("ParentIndexNumber"), item.get("IndexNumber")
+            if (js, jn) != (season, number):
+                add("episode_differs", path, f"Jellyfin: season {js} episode {jn}")
+    names = {show: show_name(found, os.path.basename(show)) for show, found in prefixes.items()}
+    for path, show, prefix in episodes:
+        if names[show] and prefix != names[show] + " ":
+            add("show_name", path, f"should start with '{names[show]}'")
+
+    # Great Courses NFO files
+    for path in videos:
+        if not path.startswith(under("courses")):
+            continue
+        nfo = os.path.splitext(path)[0] + ".nfo"
+        if nfo not in on_disk:
+            add("course_nfo", path, "no NFO")
+            continue
+        try:
+            root = ET.parse(nfo).getroot()
+        except (ET.ParseError, OSError):
+            add("course_nfo", path, "NFO is not valid XML")
+            continue
+        missing = [tag for tag in ("title", "plot") if not (root.findtext(tag) or "").strip()]
+        if missing:
+            add("course_nfo", path, "empty " + " and ".join(missing))
+
+    for path in files:
+        if any(c in '"*:<>?|\\' for c in os.path.splitdrive(path)[1].replace(os.sep, "/")):
+            add("bad_char", path)
+        ext = os.path.splitext(path)[1].lower()
+        if not is_video(path) and ext not in SIDECAR_EXT and not re.fullmatch(r"\.old\d*", ext):
+            add("stray", path)
+    return issues
+
+
+def save_nfo_backup(files, target):
+    with tarfile.open(target, "w:gz") as tar:
+        for path in files:
+            if path.lower().endswith(".nfo"):
+                tar.add(path, arcname=os.path.splitdrive(path)[1].lstrip("/\\"))
+
+
+def write_report(issues, out_dir, totals, folders):
+    with open(os.path.join(out_dir, "issues.csv"), "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["check", "path", "detail"])
+        writer.writerows(issues)
+    grouped = defaultdict(list)
+    for code, path, detail in issues:
+        grouped[code].append((display_path(path, folders), detail))
+    lines = ["# Library scan", "", totals, "", "| Check | Count | Meaning |", "|---|---:|---|"]
+    lines += [f"| {code} | {len(grouped[code])} | {text} |" for code, text in CHECKS]
+    for code, text in CHECKS:
+        if not grouped[code]:
+            continue
+        areas = Counter("/".join(p.split(os.sep)[:2]) for p, _ in grouped[code])
+        lines += ["", f"## {code}: {text} ({len(grouped[code])})", "",
+                  "Mostly in: " + ", ".join(f"{a} ({n})" for a, n in areas.most_common(8)), ""]
+        lines += [f"- {p}" + (f"  -- {d}" if d else "") for p, d in grouped[code][:15]]
+        if len(grouped[code]) > 15:
+            lines.append(f"- ... {len(grouped[code]) - 15} more in issues.csv")
+    with open(os.path.join(out_dir, "report.md"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+def latest_scan():
+    """(folder, issues, totals line) of the newest complete scan, or None."""
+    if not os.path.isdir(DATA_DIR):
+        return None
+    for name in sorted(os.listdir(DATA_DIR), reverse=True):
+        out_dir = os.path.join(DATA_DIR, name)
+        report, table = os.path.join(out_dir, "report.md"), os.path.join(out_dir, "issues.csv")
+        if name.startswith("scan-") and os.path.isfile(report) and os.path.isfile(table):
+            with open(table, newline="", encoding="utf-8") as f:
+                issues = [tuple(row) for row in list(csv.reader(f))[1:]]
+            with open(report, encoding="utf-8") as f:
+                totals = f.read().split("\n")[2]
+            return out_dir, issues, totals
+    return None
+
+
+def run_scan(cfg, progress=print):
+    """Scan the folders in cfg. Returns (report folder, issues, totals line)."""
+    folders = settings.folders(cfg)
+    if not folders:
+        raise ScanError("No video folders are set up yet.")
+    jf = snapshot = None
+    if cfg.get("server") and cfg.get("api_key"):
+        jf = Jellyfin(cfg)
+        try:
+            snapshot = jf.snapshot(progress)
+        except (OSError, ValueError) as error:
+            raise ScanError(f"Could not read from Jellyfin: {error}")
+    progress("Reading the video folders ...")
+    files = list(walk([root for root, _ in folders]))
+
+    out_dir = os.path.join(DATA_DIR, "scan-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    os.makedirs(out_dir, mode=0o700, exist_ok=True)
+    if snapshot:
+        with open(os.path.join(out_dir, "jellyfin_snapshot.json"), "w", encoding="utf-8") as f:
+            json.dump(snapshot, f)
+    progress("Saving a copy of the NFO files ...")
+    save_nfo_backup(files, os.path.join(out_dir, "nfo_backup.tar.gz"))
+    progress("Checking ...")
+    issues = find_issues(files, folders, snapshot, jf)
+    totals = (f"{len(files)} files, {sum(map(is_video, files))} of them videos; "
+              + (f"{len(snapshot['items'])} Jellyfin items." if snapshot else "Jellyfin not set up."))
+    write_report(issues, out_dir, totals, folders)
+    return out_dir, issues, totals
+
+
+def main():
+    try:
+        out_dir, issues, totals = run_scan(settings.load())
+    except ScanError as error:
+        raise SystemExit(str(error))
+    print(totals)
+    counts = Counter(code for code, _, _ in issues)
+    for code, text in CHECKS:
+        print(f"{counts[code]:6}  {code:16} {text}")
+    print("Report:", out_dir)
+
+
+if __name__ == "__main__":
+    main()

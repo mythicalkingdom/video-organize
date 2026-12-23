@@ -1,0 +1,584 @@
+#!/usr/bin/env python3
+"""Video Organize: find problems in a video library, preview fixes, apply and undo."""
+
+import os
+import platform
+import queue
+import subprocess
+import threading
+import tkinter as tk
+from collections import Counter, defaultdict
+from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
+
+import fixes
+import scan
+import settings
+from course_window import CourseWindow
+from jellyfin import Jellyfin
+from tk_style import (AMBER, BORDER, GREEN, MUTED, PRIMARY, RED, TEXT, ThinScrollbar,
+                      apply_theme, enable_high_dpi, flat_button, pick_family, section)
+
+ON, OFF = "\u2611", "\u2610"
+MOVES = ("loose_movie", "season_folder")        # fixes that change a file's folder
+
+SHORT = {
+    "no_dot": "Missing dot before extension",
+    "not_in_jellyfin": "Not listed by Jellyfin",
+    "gone": "Listed but not on disk",
+    "unidentified": "Not identified",
+    "title_differs": "Name and title differ",
+    "year_differs": "Year differs",
+    "duplicate": "Same movie twice",
+    "loose_movie": "Movie not in own folder",
+    "episode_name": "Episode without SxxEyy",
+    "season_folder": "Wrong season folder",
+    "episode_differs": "Episode number differs",
+    "show_name": "Show name inconsistent",
+    "course_nfo": "Course NFO problems",
+    "bad_char": "Unusable characters",
+    "stray": "Stray files",
+}
+
+
+def scrolled_tree(parent, columns, ui, **options):
+    """Treeview with a thin scrollbar. columns is [(id, heading, width, stretch)]."""
+    tree = ttk.Treeview(parent, columns=[c[0] for c in columns], show="headings", **options)
+    for name, heading, width, stretch in columns:
+        tree.heading(name, text=heading, anchor="w")
+        tree.column(name, width=width, minwidth=30, stretch=stretch, anchor="w")
+    tree.pack(fill=tk.BOTH, expand=True, padx=1, pady=1)
+    bar = ThinScrollbar(parent, command=tree.yview)
+    tree.configure(yscrollcommand=bar.set)
+    return tree
+
+
+class SettingsDialog(tk.Toplevel):
+    def __init__(self, app):
+        super().__init__(app.root, bg="white")
+        self.app, ui = app, app.ui
+        self.title("Settings")
+        self.transient(app.root)
+        self.geometry("720x650")
+        cfg = settings.load()
+
+        main = tk.Frame(self, bg="white")
+        main.pack(fill=tk.BOTH, expand=True, padx=15, pady=12)
+
+        buttons = tk.Frame(main, bg="white")
+        buttons.pack(side=tk.BOTTOM, fill=tk.X, pady=(12, 0))
+        flat_button(buttons, "Save", self.save, ui).pack(side=tk.RIGHT)
+        flat_button(buttons, "Cancel", self.destroy, ui, primary=False).pack(side=tk.RIGHT, padx=8)
+
+        outer, box = section(main, "Video folders", ui)
+        outer.pack(fill=tk.BOTH, expand=True)
+        self.tree = scrolled_tree(box, [("path", "Folder", 500, True), ("kind", "Contains", 120, False)],
+                                  ui, height=5)
+        for folder in cfg["folders"]:
+            self.tree.insert("", "end", values=(folder["path"], folder["kind"]))
+        row = tk.Frame(main, bg="white")
+        row.pack(fill=tk.X, pady=(6, 12))
+        tk.Label(row, text="New folder contains", bg="white", fg=TEXT, font=(ui, 11)).pack(side=tk.LEFT)
+        self.kind = ttk.Combobox(row, values=settings.KINDS, state="readonly", width=10)
+        self.kind.set(settings.KINDS[0])
+        self.kind.pack(side=tk.LEFT, padx=8)
+        flat_button(row, "Add folder...", self.add_folder, ui, primary=False).pack(side=tk.LEFT)
+        flat_button(row, "Remove", self.remove_folder, ui, primary=False).pack(side=tk.LEFT, padx=8)
+
+        outer, box = section(main, "Jellyfin (optional)", ui)
+        outer.pack(fill=tk.X)
+        grid = tk.Frame(box, bg="white")
+        grid.pack(fill=tk.X, padx=10, pady=10)
+        grid.columnconfigure(1, weight=1)
+        self.server = tk.StringVar(value=cfg["server"])
+        self.key = tk.StringVar(value=cfg["api_key"])
+        for line, (label, var, show) in enumerate((("Server address", self.server, ""),
+                                                   ("API key", self.key, "*"))):
+            tk.Label(grid, text=label, bg="white", fg=TEXT, font=(ui, 11)).grid(row=line, column=0, sticky="w")
+            ttk.Entry(grid, textvariable=var, show=show, font=(ui, 11)).grid(
+                row=line, column=1, sticky="ew", padx=(10, 0), pady=3)
+        tk.Label(grid, bg="white", fg=MUTED, font=(ui, 10), justify="left", anchor="w",
+                 text="Example: http://192.168.1.10:8096\nMake a key in Jellyfin under Dashboard > API Keys."
+                 ).grid(row=2, column=1, sticky="w", padx=(10, 0))
+        tk.Label(grid, bg="white", fg=TEXT, font=(ui, 11), text="Folder mapping").grid(
+            row=3, column=0, sticky="nw", pady=(8, 0))
+        self.mapping = tk.Text(grid, height=3, font=(ui, 11), relief="flat", highlightthickness=1,
+                               highlightbackground=BORDER, highlightcolor=BORDER, fg=TEXT)
+        self.mapping.grid(row=3, column=1, sticky="ew", padx=(10, 0), pady=(8, 0))
+        self.mapping.insert("1.0", "\n".join(f"{a} => {b}" for a, b in cfg["path_map"].items()))
+        tk.Label(grid, bg="white", fg=MUTED, font=(ui, 10), justify="left",
+                 text="Only if this computer sees the files under a different path than the server does.\n"
+                      "One per line:  folder on the server => the same folder here"
+                 ).grid(row=4, column=1, sticky="w", padx=(10, 0))
+        self.grab_set()
+
+    def add_folder(self):
+        path = filedialog.askdirectory(parent=self, mustexist=True)
+        if path:
+            self.tree.insert("", "end", values=(os.path.normpath(path), self.kind.get()))
+
+    def remove_folder(self):
+        for row in self.tree.selection():
+            self.tree.delete(row)
+
+    def save(self):
+        mapping = {}
+        for line in self.mapping.get("1.0", "end").splitlines():
+            if line.strip():
+                server, arrow, local = line.partition("=>")
+                if not arrow or not server.strip() or not local.strip():
+                    messagebox.showerror("Folder mapping", f"Expected 'server => here':\n{line}", parent=self)
+                    return
+                mapping[server.strip()] = local.strip()
+        cfg = settings.load()
+        cfg.update(server=self.server.get().strip(), api_key=self.key.get().strip(), path_map=mapping,
+                   folders=[{"path": str(self.tree.set(r, "path")), "kind": self.tree.set(r, "kind")}
+                            for r in self.tree.get_children()])
+        settings.save(cfg)
+        self.app.say("Settings saved. Scan again to use them.")
+        self.destroy()
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        self.ui = ui = pick_family(root, "Segoe UI", "Noto Sans", "DejaVu Sans",
+                                   fallback=tkfont.nametofont("TkDefaultFont").actual("family"))
+        apply_theme(ui)
+        root.title("Video Organize")
+        root.configure(bg="white")
+        root.geometry("1200x800")
+        root.minsize(900, 600)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+
+        self.events = queue.Queue()
+        self.busy = False
+        self.closed = False
+        self.issues = {}            # check code -> [(path, detail)]
+        self.changes = {}           # tree row -> fixes.Change
+        self.plan = []              # every Change for the chosen issue
+        self.ticked = set()         # old paths ticked for applying
+        self.code = None
+
+        main = tk.Frame(root, bg="white")
+        main.pack(fill=tk.BOTH, expand=True, padx=15, pady=(10, 15))
+
+        head = tk.Frame(main, bg="white")
+        head.pack(fill=tk.X, pady=(0, 8))
+        tk.Label(head, text="Video Organize", font=(ui, 18), fg=PRIMARY, bg="white").pack(side=tk.LEFT)
+        flat_button(head, "Close", self.close, ui).pack(side=tk.RIGHT)
+        self.settings_button = flat_button(head, "Settings", lambda: SettingsDialog(self), ui, primary=False)
+        self.settings_button.pack(side=tk.RIGHT, padx=8)
+
+        bar = tk.Frame(main, bg="white")
+        bar.pack(fill=tk.X, pady=(0, 8))
+        self.scan_button = flat_button(bar, "Scan library", self.start_scan, ui)
+        self.scan_button.pack(side=tk.LEFT)
+        self.status = tk.Label(bar, bg="white", fg=MUTED, font=(ui, 11), anchor="w")
+        self.status.pack(side=tk.LEFT, padx=12, fill=tk.X, expand=True)
+        self.progress = ttk.Progressbar(bar, style="Red.Horizontal.TProgressbar",
+                                        mode="indeterminate", length=180)
+
+        # Log first from the bottom, so it keeps its height when the window shrinks.
+        outer, box = section(main, "Log", ui)
+        outer.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        self.log = tk.Text(box, height=6, font=(ui, 10), fg=TEXT, bg="white", relief="flat",
+                           highlightthickness=0, padx=8, pady=6, wrap="word", state="disabled")
+        self.log.pack(fill=tk.X)
+        scrollbar = ThinScrollbar(box, command=self.log.yview)
+        self.log.configure(yscrollcommand=scrollbar.set)
+        for tag, colour in (("done", GREEN), ("error", RED), ("warn", AMBER)):
+            self.log.tag_configure(tag, foreground=colour)
+
+        body = tk.Frame(main, bg="white")
+        body.pack(fill=tk.BOTH, expand=True)
+
+        left, box = section(body, "Issues", ui, expand=True)
+        left.pack(side=tk.LEFT, fill=tk.Y)
+        self.checks = scrolled_tree(box, [("name", "Issue", 250, False), ("count", "Count", 75, False)], ui,
+                                    selectmode="browse")
+        self.checks.bind("<<TreeviewSelect>>", self.pick_check)
+
+        right = tk.Frame(body, bg="white")
+        right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(12, 0))
+        self.heading = tk.Label(right, bg="white", fg="#3d5a8a", font=(ui, 12), anchor="w", text="Files")
+        self.heading.pack(fill=tk.X, pady=(0, 4))
+        row = tk.Frame(right, bg="white")
+        row.pack(fill=tk.X, pady=(0, 4))
+        tk.Label(row, text="Filter", bg="white", fg=TEXT, font=(ui, 11)).pack(side=tk.LEFT)
+        self.filter = tk.StringVar()
+        ttk.Entry(row, textvariable=self.filter, font=(ui, 11)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
+        self.shown = tk.Label(row, bg="white", fg=MUTED, font=(ui, 10))
+        self.shown.pack(side=tk.LEFT)
+        self.filter.trace_add("write", lambda *_: self.fill_files())
+
+        actions = tk.Frame(right, bg="white")
+        actions.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
+        self.apply_button = flat_button(actions, "Apply", self.start_apply, ui)
+        self.apply_button.pack(side=tk.LEFT)
+        self.all_button = flat_button(actions, "Select all / none", self.toggle_all, ui, primary=False)
+        self.all_button.pack(side=tk.LEFT, padx=8)
+        self.undo_button = flat_button(actions, "Undo last apply", self.start_undo, ui, primary=False)
+        self.undo_button.pack(side=tk.LEFT)
+        self.details_button = flat_button(actions, "Get course details...", self.open_courses, ui)
+        self.tell_button = flat_button(actions, "Tell Jellyfin", self.tell_jellyfin, ui, primary=False)
+        self.tell_button.pack(side=tk.RIGHT)
+        self.renamed = []           # (old, new) not yet reported to Jellyfin
+
+        # Full text of the clicked row; long names do not fit in the columns.
+        self.full = tk.Text(right, height=4, font=(ui, 10), fg=MUTED, bg="white", relief="flat",
+                            highlightthickness=0, wrap="char", state="disabled")
+        self.full.pack(side=tk.BOTTOM, fill=tk.X, pady=(4, 0))
+        box = tk.Frame(right, bg="white", highlightthickness=1, highlightbackground=BORDER)
+        box.pack(fill=tk.BOTH, expand=True)
+        self.files = scrolled_tree(box, [("mark", "", 34, False), ("folder", "Folder", 140, True),
+                                         ("name", "File now", 220, True), ("result", "Details", 230, True),
+                                         ("year", "Year", 55, False), ("note", "Check first", 140, True)], ui)
+        self.files.tag_configure("blocked", foreground=AMBER)
+        self.files.bind("<Button-1>", self.click_file)
+        self.files.bind("<space>", self.space_file)
+        self.files.bind("<<TreeviewSelect>>", self.show_full)
+        self.files.bind("<Double-1>", self.open_folder)
+        self.hint = tk.Label(box, bg="white", fg=MUTED, font=(ui, 11), justify="center")
+
+        self.load_last_scan()
+        self.root.after(100, self.poll)
+
+    # ---- log and background work
+    def say(self, text, tag=""):
+        self.log.configure(state="normal")
+        self.log.insert("end", text + "\n", tag)
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
+    def run(self, work, finish):
+        """Run work() in a thread; finish(result) is called back in the window."""
+        self.busy = True
+        self.update_buttons()
+        self.progress.pack(side=tk.RIGHT)
+        self.progress.start(12)
+
+        def target():
+            try:
+                self.events.put(("finished", finish, work()))
+            except Exception as error:          # shown to the user rather than lost in a thread
+                self.events.put(("failed", None, str(error) or type(error).__name__))
+
+        threading.Thread(target=target, daemon=True).start()
+
+    def poll(self):
+        while not self.events.empty():
+            kind, finish, value = self.events.get()
+            if kind == "progress":
+                self.status.configure(text=value)
+            elif kind == "log":
+                self.say(*value)
+            else:
+                self.busy = False
+                self.progress.stop()
+                self.progress.pack_forget()
+                if kind == "failed":
+                    self.status.configure(text="Stopped.")
+                    self.say(value, "error")
+                else:
+                    finish(value)
+                    if self.closed:
+                        return
+                self.update_buttons()
+        self.root.after(100, self.poll)
+
+    def close(self):
+        if self.busy:
+            messagebox.showinfo("Still working", "Please wait for the current job to finish.", parent=self.root)
+            return
+        if self.renamed and settings.load()["api_key"]:
+            count = len(self.renamed)
+            answer = messagebox.askyesnocancel(
+                "Jellyfin has not been told",
+                f"{count} file change{'' if count == 1 else 's'} not sent to Jellyfin.\n\n"
+                "Yes: tell Jellyfin, then close\nNo: close without telling it\nCancel: stay open",
+                icon="warning", parent=self.root)
+            if answer is None:
+                return
+            if answer:
+                self.tell_jellyfin(then=self.destroy)         # stays open if that fails
+                return
+        self.destroy()
+
+    def destroy(self):
+        self.closed = True
+        self.root.destroy()
+
+    # ---- scanning
+    def start_scan(self):
+        cfg = settings.load()
+        if not cfg["folders"]:
+            SettingsDialog(self)
+            return
+        self.say("Scanning (nothing is changed) ...")
+        self.run(lambda: scan.run_scan(cfg, lambda text: self.events.put(("progress", None, text))),
+                 self.show_scan)
+
+    def load_last_scan(self):
+        last = scan.latest_scan()
+        if last:
+            self.show_scan(last, fresh=False)
+        else:
+            self.fill_checks()
+            self.status.configure(text="Set your folders under Settings, then scan.")
+
+    def show_scan(self, result, fresh=True):
+        out_dir, issues, totals = result
+        self.issues = defaultdict(list)
+        folders = fixes.Folders()
+        for code, path, detail in issues:
+            # Skip what has been fixed since the scan was made.
+            if code in fixes.FIXES and not folders.has(path):
+                continue
+            self.issues[code].append((path, detail))
+        when = os.path.basename(out_dir)[5:]
+        when = f"{when[:4]}-{when[4:6]}-{when[6:8]} {when[9:11]}:{when[11:13]}"
+        self.status.configure(text=f"Scan of {when}: {totals}")
+        if fresh:
+            self.say(f"Scan finished. Report saved in {out_dir}", "done")
+        self.fill_checks()
+
+    def fill_checks(self):
+        keep = self.code
+        self.checks.delete(*self.checks.get_children())
+        counts = Counter({code: len(rows) for code, rows in self.issues.items()})
+        for code, _ in scan.CHECKS:
+            if counts[code]:
+                self.checks.insert("", "end", iid=code, values=(SHORT.get(code, code), counts[code]))
+        rows = self.checks.get_children()
+        self.code = keep if keep in rows else (rows[0] if rows else None)
+        if self.code:
+            self.checks.selection_set(self.code)
+        self.show_files()
+
+    # ---- the file list (the dry run)
+    def pick_check(self, _event):
+        selection = self.checks.selection()
+        if selection and selection[0] != self.code:
+            self.code = selection[0]
+            self.show_files()
+
+    def show_files(self):
+        """Work out the preview for the chosen issue, then list it."""
+        self.hint.place_forget()
+        rows = self.issues.get(self.code, [])
+        fixable = self.code in fixes.FIXES
+        title = dict(scan.CHECKS).get(self.code, "Files")
+        self.heading.configure(text=title + ("  -  preview" if fixable else
+                                             "  -  list only, no automatic fix yet" if self.code else ""))
+        self.files.heading("result", text="New folder" if self.code in MOVES else "New name" if fixable else "Details")
+        columns = ("mark", "folder", "name", "result", "year", "note")
+        self.details_button.pack_forget()
+        if self.code == "course_nfo":
+            self.heading.configure(text=title)
+            self.details_button.pack(side=tk.LEFT, padx=8, after=self.undo_button)
+        self.files.configure(displaycolumns=columns if self.code == "loose_movie" else
+                             ("mark", "folder", "name", "result", "note") if fixable else
+                             ("folder", "name", "result"))
+        self.plan = fixes.plan(self.code, [path for path, _ in rows]) if fixable else []
+        # Renames of obvious mistakes start ticked; moves are chosen batch by batch.
+        self.ticked = {c.old for c in self.plan if self.code == "no_dot" and not c.problem}
+        if self.filter.get():
+            self.filter.set("")         # which lists the rows
+        else:
+            self.fill_files()
+        if not rows:
+            self.hint.configure(text="Nothing to show.\nPress Scan library to check your folders.")
+            self.hint.place(relx=0.5, rely=0.45, anchor="center")
+
+    def fill_files(self):
+        self.files.delete(*self.files.get_children())
+        self.changes = {}
+        folders = settings.folders(settings.load())
+        wanted = self.filter.get().lower().split()
+
+        def split(path):
+            return os.path.split(scan.display_path(path, folders))
+
+        def matches(*texts):
+            text = " ".join(texts).lower()
+            return all(word in text for word in wanted)
+
+        if self.code in fixes.FIXES:
+            for change in self.plan:
+                new = os.path.basename(change.new)
+                if self.code in MOVES:
+                    new = os.path.basename(os.path.dirname(change.new))
+                note = change.problem or change.note
+                if not matches(scan.display_path(change.old, folders), new, note):
+                    continue
+                mark = "" if change.problem else ON if change.old in self.ticked else OFF
+                row = self.files.insert("", "end", values=(mark, *split(change.old), new, change.year, note),
+                                        tags=("blocked",) if change.problem else ())
+                self.changes[row] = change
+            total = len(self.plan)
+        else:
+            rows = self.issues.get(self.code, [])
+            for path, detail in rows:
+                if matches(scan.display_path(path, folders), detail):
+                    self.files.insert("", "end", values=("", *split(path), detail, "", ""), tags=(path,))
+            total = len(rows)
+        self.shown.configure(text=f"{len(self.files.get_children())} of {total}")
+        self.set_full("Click a row to see its full path. Double-click opens its folder." if self.code else "")
+        self.update_buttons()
+
+    def open_courses(self):
+        CourseWindow(self, scrolled_tree)
+
+    def set_full(self, text):
+        self.full.configure(state="normal")
+        self.full.delete("1.0", "end")
+        self.full.insert("end", text)
+        self.full.configure(state="disabled")
+
+    def show_full(self, _event=None):
+        selection = self.files.selection()
+        if not selection:
+            return
+        row = selection[0]
+        if row in self.changes:
+            change = self.changes[row]
+            text = f"Now:  {change.old}\nNew:  {change.new}"
+            if change.extras:
+                text += "\nAlso moves: " + ", ".join(os.path.basename(old) for old, _ in change.extras)
+            if change.problem or change.note:
+                text += "\n" + (f"Blocked: {change.problem}" if change.problem else f"Check: {change.note}")
+        else:
+            text = f"{self.files.item(row, 'tags')[0]}\n{self.files.set(row, 'result')}"
+        self.set_full(text)
+
+    def selected_changes(self):
+        """Ticked rows among those listed: nothing hidden by the filter is applied."""
+        return [c for c in self.changes.values() if c.old in self.ticked and not c.problem]
+
+    def set_tick(self, row, on):
+        change = self.changes[row]
+        self.ticked.add(change.old) if on else self.ticked.discard(change.old)
+        self.files.set(row, "mark", ON if on else OFF)
+
+    def toggle(self, row):
+        if row in self.changes and not self.changes[row].problem:
+            self.set_tick(row, self.changes[row].old not in self.ticked)
+            self.update_buttons()
+
+    def click_file(self, event):
+        if self.files.identify_column(event.x) == "#1":
+            self.toggle(self.files.identify_row(event.y))
+
+    def space_file(self, _event):
+        for row in self.files.selection():
+            self.toggle(row)
+
+    def toggle_all(self):
+        """Tick or untick the listed rows. Rows with a "check first" note are never ticked here."""
+        usable = [r for r, c in self.changes.items() if not c.problem]
+        safe = [r for r in usable if not self.changes[r].note]
+        on = not all(self.changes[r].old in self.ticked for r in safe)
+        for row in safe if on else usable:
+            self.set_tick(row, on)
+        self.update_buttons()
+
+    def open_folder(self, event):
+        row = self.files.identify_row(event.y)
+        if not row or self.files.identify_column(event.x) == "#1":
+            return
+        path = self.changes[row].old if row in self.changes else self.files.item(row, "tags")[0]
+        folder = path if os.path.isdir(path) else os.path.dirname(path)
+        if platform.system() == "Windows":
+            os.startfile(folder)
+        else:
+            subprocess.Popen(["open" if platform.system() == "Darwin" else "xdg-open", folder])
+
+    def update_buttons(self):
+        count = len(self.selected_changes())
+        journal = fixes.last_journal()
+
+        def enable(button, on):
+            button.configure(state="normal" if on and not self.busy else "disabled")
+
+        word = "move" if self.code in MOVES else "rename"
+        self.apply_button.configure(text=f"Apply {count} {word}{'' if count == 1 else 's'}")
+        enable(self.apply_button, count)
+        enable(self.all_button, self.changes)
+        enable(self.undo_button, journal)
+        enable(self.tell_button, self.renamed and settings.load()["api_key"])
+        enable(self.scan_button, True)
+        enable(self.settings_button, True)
+
+    # ---- apply and undo
+    def log_change(self, change, error):
+        old, new = os.path.basename(change.old), os.path.basename(change.new)
+        if os.path.dirname(change.old) != os.path.dirname(change.new):
+            new = os.path.join(os.path.basename(os.path.dirname(change.new)), new)
+        self.events.put(("log", None, (f"Could not move {old}: {error}", "error") if error
+                         else (f"{old}  ->  {new}", "done")))
+
+    def start_apply(self):
+        changes = self.selected_changes()
+        if not changes or not messagebox.askyesno(
+                "Apply", f"Apply {len(changes)} change(s) as previewed?\n\n"
+                "You can reverse this with Undo last apply. Before large changes, "
+                "also make a backup in Jellyfin (Dashboard > Backups).", parent=self.root):
+            return
+        self.run(lambda: fixes.apply(changes, self.log_change), self.applied)
+
+    def applied(self, result):
+        journal, done = result
+        self.renamed += done
+        fixed = {old for old, _ in done}
+        self.issues[self.code] = [(p, d) for p, d in self.issues[self.code] if p not in fixed]
+        self.say(f"{len(done)} file(s) changed.", "done" if done else "warn")
+        self.fill_checks()
+
+    def start_undo(self):
+        last = fixes.last_journal()
+        if not last:
+            return
+        journal, renames, created = last
+        if created:
+            if messagebox.askyesno("Undo", f"Remove the {len(created)} course file(s) written last?",
+                                   parent=self.root):
+                self.run(lambda: fixes.undo(journal, self.log_change), self.undone)
+            return
+        renames = [r for r in renames if scan.is_video(r[1])]
+        sample = "\n".join(os.path.basename(new) for _, new in renames[:8])
+        if len(renames) > 8:
+            sample += f"\n... and {len(renames) - 8} more"
+        if messagebox.askyesno("Undo", f"Put these {len(renames)} video(s) back where and how they were?\n\n{sample}",
+                               parent=self.root):
+            self.run(lambda: fixes.undo(journal, self.log_change), self.undone)
+
+    def undone(self, done):
+        done = [r for r in done if scan.is_video(r[1])]
+        self.renamed += done
+        self.say(f"{len(done)} rename(s) undone.", "done" if done else "warn")
+        last = scan.latest_scan()
+        if last:
+            self.show_scan(last, fresh=False)
+
+    def tell_jellyfin(self, then=None):
+        cfg, renames = settings.load(), list(self.renamed)
+
+        def finished(_):
+            del self.renamed[:len(renames)]
+            self.say("Jellyfin was told about the renamed files. It may take a few minutes.", "done")
+            if then:
+                then()
+
+        self.run(lambda: Jellyfin(cfg).media_updated(renames), finished)
+
+
+def main():
+    enable_high_dpi()
+    root = tk.Tk(className="VideoOrganize")
+    App(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
