@@ -86,6 +86,7 @@ def plan(sources, show, kind, season, start, label="", numbers=None):
     common = prefixes.most_common(1)[0][0] if prefixes else ""
     prefix = (scan.show_name(prefixes, os.path.basename(show)) or scan.clean_prefix(common)
               or os.path.basename(show))
+    prefix = scan.drop_article(prefix)
     folders, items, taken, counter = fixes.Folders(), [], set(), start
     label = fixes.safe_name(label.strip(" []"))
     for source in sources:

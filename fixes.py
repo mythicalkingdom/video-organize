@@ -146,9 +146,10 @@ def movie_target(path, item):
            f"[imdbid-{ids['Imdb']}]" if ids.get("Imdb") else "")
     if not tag:
         # Not identified: keep the file's own name, nothing from a guess.
-        return safe_name(plain), label, "", "no online ID" if item else ""
+        return safe_name(scan.drop_article(plain)), label, "", "no online ID" if item else ""
     title, year = item["Name"], item.get("ProductionYear")
-    name = safe_name(f"{title} ({year})" if year else title)
+    short = scan.drop_article(title)
+    name = safe_name(f"{short} ({year})" if year else short)
     notes = []
     wanted = scan.YEAR.search(stem)
     if wanted and year and abs(int(wanted[1]) - year) > 1:
@@ -353,7 +354,37 @@ def plan_show_names(paths):
     return changes
 
 
+# ---- leading "A", "An" or "The"
+def plan_articles(paths):
+    """Rename movie folders and files and show folders. A movie folder's files go with it."""
+    movie_roots = tuple(r + os.sep for r, kind in settings.folders(settings.load()) if kind == "movies")
+    folders, changes, targets = Folders(), [], set()
+    for old in paths:
+        parent, name = os.path.split(old)
+        if not folders.has(old) or scan.drop_article(name) == name:
+            continue
+        new = os.path.join(parent, scan.drop_article(name))
+        change = Change(old, new, check(old, new, folders))
+        if not change.problem and new.lower() in targets:
+            change.problem = "another one would get the same name"
+        targets.add(new.lower())
+        if not os.path.isdir(old):
+            change.extras = [(os.path.join(parent, n), os.path.join(parent, scan.drop_article(n)))
+                             for n, _ in companions(old, folders)]
+        elif old.startswith(movie_roots):
+            # Renamed after the folder, so they are looked for under its new name.
+            for n in sorted(folders.names(old).values()):
+                short = scan.drop_article(n)
+                if short != n and os.path.isfile(os.path.join(old, n)):
+                    change.extras.append((os.path.join(new, n), os.path.join(new, short)))
+                    if short.lower() in folders.names(old):
+                        change.problem = f"'{short}' is already in the folder"
+        changes.append(change)
+    return changes
+
+
 FIXES = {
+    "article": plan_articles,
     "stray": plan_stray,
     "show_name": plan_show_names,
     "season_folder": plan_season_folders,

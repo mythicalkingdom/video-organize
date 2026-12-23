@@ -6,6 +6,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import fixes
 import importer
+import scan
 import settings
 from tk_style import AMBER, MUTED, TEXT, flat_button, section
 
@@ -161,7 +162,7 @@ class ImportWindow(tk.Toplevel):
                       "so its details can be fetched afterwards.").grid(row=2, column=1, sticky="w", padx=8)
 
         def done():
-            title = fixes.safe_name(name.get())
+            title = scan.drop_article(fixes.safe_name(name.get()))
             if title and where.get():
                 root, kind = roots[where.get()]
                 shown = f"{os.path.basename(root)}/{title}"

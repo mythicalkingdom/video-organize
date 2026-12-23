@@ -32,7 +32,9 @@ THREE_D = re.compile(r"(?<![a-z0-9])3D(?![a-z0-9])", re.I)
 VERSION_TAG = re.compile(r"\s*-?\s*\[[^\]]*\]")
 
 # (code, description) in the order they are reported.
+TOO_SMALL = 1_000_000     # bytes; a video smaller than this has almost certainly failed
 CHECKS = [
+    ("broken", "Video file is almost empty (under 1 MB): play it, or replace it"),
     ("no_dot", "Video is missing the dot before its extension"),
     ("not_in_jellyfin", "Video on disk that Jellyfin does not list"),
     ("gone", "Jellyfin lists a file that is not on disk"),
@@ -46,6 +48,7 @@ CHECKS = [
     ("episode_differs", "Jellyfin season/episode differs from the file name"),
     ("show_name", "Episode file name differs from the rest of its show"),
     ("course_nfo", "Course lecture NFO missing, broken or empty"),
+    ("article", "Movie, show or course name starts with A, An or The"),
     ("bad_char", "Name has a character Windows and Samba cannot use"),
     ("stray", "File that is neither a video nor a recognised companion"),
 ]
@@ -66,6 +69,11 @@ def display_path(path, folders):
 def words(text):
     text = VERSION_TAG.sub("", YEAR.sub("", text)).lower().replace("&", "and")
     return [w for w in re.findall(r"[a-z0-9]+", text) if w not in ("the", "a", "an")]
+
+
+def drop_article(name):
+    """Leave a leading "A", "An" or "The" off a name, so that files sort by the next word."""
+    return re.sub(r"^(?:the|an|a)[ _]+(?=[^ _])", "", name, flags=re.I)
 
 
 def titles_match(filename, title):
@@ -89,16 +97,17 @@ def show_name(prefixes, folder):
 
     prefixes is a Counter of what comes before SxxEyy in each file name.
     """
-    if len({p.strip(" -_") for p in prefixes}) < 2:
+    agree = len({p.strip(" -_") for p in prefixes}) < 2
+    if agree and all(drop_article(clean_prefix(p)) == clean_prefix(p) for p in prefixes):
         return None
     spellings = defaultdict(Counter)            # lower case -> spelling -> files
     for prefix, count in prefixes.items():
-        text = clean_prefix(prefix)
+        text = drop_article(clean_prefix(prefix))
         if text:
             spellings[text.lower()][text] += count
     if not spellings:
         return None
-    wanted = clean_prefix(folder)
+    wanted = drop_article(clean_prefix(folder))
     same = max(spellings.items(), key=lambda s: (sum(s[1].values()), s[0] == wanted.lower()))[1]
     best = max(same, key=lambda text: (same[text], text == wanted)).split(" ")
     for i, word in enumerate(best):             # "Night live" -> "Night Live"
@@ -173,6 +182,11 @@ def find_issues(files, folder_list, snapshot=None, jf=None):
                 add("gone", path, item["Name"])
 
     for path in videos:
+        try:
+            if os.path.getsize(path) < TOO_SMALL:
+                add("broken", path, f"{os.path.getsize(path):,} bytes")
+        except OSError:
+            pass
         if NO_DOT.search(path):
             add("no_dot", path, "add the '.'")
         if snapshot and path not in known and not is_extra(path) and not path.startswith(tuple(folders)):
@@ -219,6 +233,32 @@ def find_issues(files, folder_list, snapshot=None, jf=None):
         if len(titles) > 1:
             for path in inside:
                 add("loose_movie", path, f"{len(inside)} videos in {display_path(folder, folder_list)}")
+
+    # Leading articles. Loose movies lose theirs when moved, episodes under show_name.
+    for root, kind in folder_list:
+        inside = [p for p in videos if p.startswith(root + os.sep) and not is_extra(p)]
+        if kind != "movies":
+            shows = {os.path.join(root, os.path.relpath(p, root).split(os.sep)[0])
+                     for p in inside if os.path.dirname(p) != root}
+            for show in sorted(shows):
+                if drop_article(os.path.basename(show)) != os.path.basename(show):
+                    add("article", show, "show folder")
+            continue
+        here = defaultdict(list)
+        for path in inside:
+            here[os.path.dirname(path)].append(path)
+        for folder, found in sorted(here.items()):
+            titles = {tuple(words(os.path.splitext(os.path.basename(p))[0])) for p in found}
+            if len(titles) != 1:
+                continue
+            name = os.path.basename(folder)
+            own = folder != root and titles == {tuple(words(name))}
+            if own and drop_article(name) != name:
+                add("article", folder, "movie folder")
+                continue
+            for path in found:
+                if drop_article(os.path.basename(path)) != os.path.basename(path):
+                    add("article", path, "movie file")
 
     # Episodes
     prefixes = defaultdict(Counter)
@@ -347,6 +387,13 @@ def run_scan(cfg, progress=print):
     issues = find_issues(files, folders, snapshot, jf)
     totals = (f"{len(files)} files, {sum(map(is_video, files))} of them videos; "
               + (f"{len(snapshot['items'])} Jellyfin items." if snapshot else "Jellyfin not set up."))
+    if snapshot:
+        import review           # imports this module
+        progress("Comparing running times ...")
+        try:
+            review.check_lengths(issues, snapshot, out_dir)
+        except (OSError, ValueError) as error:          # only hides fewer rows
+            progress(f"Running times not checked: {error}")
     write_report(issues, out_dir, totals, folders)
     return out_dir, issues, totals
 

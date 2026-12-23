@@ -12,6 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
 import fixes
+import review
 import scan
 import settings
 from course_window import CourseWindow
@@ -26,6 +27,8 @@ ON, OFF = "\u2611", "\u2610"
 MOVES = ("loose_movie", "season_folder", "stray")        # fixes that change a file's folder
 
 SHORT = {
+    "broken": "Broken video",
+    "article": "Starts with A, An or The",
     "no_dot": "Missing dot before extension",
     "not_in_jellyfin": "Not listed by Jellyfin",
     "gone": "Listed but not on disk",
@@ -223,6 +226,9 @@ class App:
         self.shown = tk.Label(row, bg="white", fg=MUTED, font=(ui, 10))
         self.shown.pack(side=tk.LEFT)
         self.filter.trace_add("write", lambda *_: self.fill_files())
+        self.show_hidden = tk.BooleanVar(value=False)
+        self.hidden_box = ttk.Checkbutton(row, variable=self.show_hidden, command=self.fill_files)
+        self.hidden = {}            # check code -> {path: (detail, why hidden)}
 
         actions = tk.Frame(right, bg="white")
         actions.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0))
@@ -232,6 +238,7 @@ class App:
         self.all_button.pack(side=tk.LEFT, padx=8)
         self.undo_button = flat_button(actions, "Undo last apply", self.start_undo, ui, primary=False)
         self.undo_button.pack(side=tk.LEFT)
+        self.fine_button = flat_button(actions, "Looks fine", self.mark_fine, ui)
         self.details_button = flat_button(actions, "Get course details...", self.open_courses, ui)
         self.tell_button = flat_button(actions, "Tell Jellyfin", self.tell_jellyfin, ui, primary=False)
         self.tell_button.pack(side=tk.RIGHT)
@@ -342,12 +349,19 @@ class App:
     def show_scan(self, result, fresh=True):
         out_dir, issues, totals = result
         self.issues = defaultdict(list)
+        self.hidden = defaultdict(dict)
+        marked, lengths = review.marked(), review.length_ok(out_dir)
         folders = fixes.Folders()
         for code, path, detail in issues:
             # Skip what has been fixed since the scan was made.
             if code in fixes.FIXES and not folders.has(path):
                 continue
-            self.issues[code].append((path, detail))
+            if (code, path) in marked:
+                self.hidden[code][path] = (detail, "marked fine")
+            elif (code, path) in lengths:
+                self.hidden[code][path] = (detail, "length fits")
+            else:
+                self.issues[code].append((path, detail))
         when = os.path.basename(out_dir)[5:]
         when = f"{when[:4]}-{when[4:6]}-{when[6:8]} {when[9:11]}:{when[11:13]}"
         self.status.configure(text=f"Scan of {when}: {totals}")
@@ -360,7 +374,7 @@ class App:
         self.checks.delete(*self.checks.get_children())
         counts = Counter({code: len(rows) for code, rows in self.issues.items()})
         for code, _ in scan.CHECKS:
-            if counts[code]:
+            if counts[code] or self.hidden.get(code):
                 self.checks.insert("", "end", iid=code, values=(SHORT.get(code, code), counts[code]))
         rows = self.checks.get_children()
         self.code = keep if keep in rows else (rows[0] if rows else None)
@@ -373,6 +387,7 @@ class App:
         selection = self.checks.selection()
         if selection and selection[0] != self.code:
             self.code = selection[0]
+            self.show_hidden.set(False)
             self.show_files()
 
     def show_files(self):
@@ -386,6 +401,9 @@ class App:
         self.files.heading("result", text="New folder" if self.code in MOVES else "New name" if fixable else "Details")
         columns = ("mark", "folder", "name", "result", "year", "note")
         self.details_button.pack_forget()
+        self.fine_button.pack_forget()
+        if self.code in review.CODES:
+            self.fine_button.pack(side=tk.LEFT, padx=8, after=self.undo_button)
         if self.code == "course_nfo":
             self.heading.configure(text=title)
             self.details_button.pack(side=tk.LEFT, padx=8, after=self.undo_button)
@@ -399,7 +417,7 @@ class App:
             self.filter.set("")         # which lists the rows
         else:
             self.fill_files()
-        if not rows:
+        if not rows and not self.hidden.get(self.code):
             self.hint.configure(text="Nothing to show.\nPress Scan library to check your folders.")
             self.hint.place(relx=0.5, rely=0.45, anchor="center")
 
@@ -438,6 +456,19 @@ class App:
                 if matches(scan.display_path(path, folders), detail):
                     self.files.insert("", "end", values=("", *split(path), detail, "", ""), tags=(path,))
             total = len(rows)
+            if self.show_hidden.get():
+                for path, (detail, why) in self.hidden.get(self.code, {}).items():
+                    if matches(scan.display_path(path, folders), detail, why):
+                        self.files.insert("", "end", values=("", *split(path), f"[{why}] {detail}", "", ""),
+                                          tags=(path,))
+                total += len(self.hidden.get(self.code, {}))
+        count = len(self.hidden.get(self.code, {}))
+        if count:
+            self.hidden_box.configure(text=f"Show {count} hidden")
+            self.hidden_box.pack(side=tk.LEFT, padx=(10, 0))
+        else:
+            self.hidden_box.pack_forget()
+            self.show_hidden.set(False)
         self.shown.configure(text=f"{len(self.files.get_children())} of {total}")
         self.set_full("Click a row to see its full path. Double-click opens its folder." if self.code else "")
         self.update_buttons()
@@ -451,7 +482,33 @@ class App:
         self.full.insert("end", text)
         self.full.configure(state="disabled")
 
+    def review_selection(self):
+        """(paths selected in a review list, whether all of them are already hidden)."""
+        paths = [self.files.item(row, "tags")[0] for row in self.files.selection() if row not in self.changes]
+        hidden = self.hidden.get(self.code, {})
+        return paths, bool(paths) and all(p in hidden for p in paths)
+
+    def mark_fine(self):
+        paths, hidden = self.review_selection()
+        if not paths:
+            return
+        rows, set_aside = self.issues[self.code], self.hidden[self.code]
+        if hidden:
+            paths = [p for p in paths if set_aside[p][1] == "marked fine"]
+            if not paths:
+                self.say("These are hidden because the length fits; there is no mark to remove.", "warn")
+                return
+            review.mark([(self.code, p) for p in paths], fine=False)
+            rows += [(p, set_aside.pop(p)[0]) for p in paths]
+        else:
+            paths = [p for p in paths if p not in set_aside]
+            review.mark([(self.code, p) for p in paths])
+            set_aside.update({p: (d, "marked fine") for p, d in rows if p in paths})
+            self.issues[self.code] = [(p, d) for p, d in rows if p not in paths]
+        self.fill_checks()
+
     def show_full(self, _event=None):
+        self.update_buttons()
         selection = self.files.selection()
         if not selection:
             return
@@ -518,6 +575,9 @@ class App:
 
         word = "move" if self.code in MOVES else "rename"
         self.apply_button.configure(text=f"Apply {count} {word}{'' if count == 1 else 's'}")
+        paths, hidden = self.review_selection()
+        self.fine_button.configure(text="Show again" if hidden else "Looks fine")
+        enable(self.fine_button, paths)
         enable(self.apply_button, count)
         enable(self.all_button, self.changes)
         enable(self.undo_button, journal)
@@ -547,6 +607,7 @@ class App:
 
     def applied(self, result):
         journal, done = result
+        review.moved(done)
         if self.code != "stray":            # Jellyfin does not list stray files
             self.renamed += done
         fixed = {old for old, _ in done}
@@ -569,16 +630,17 @@ class App:
                                    parent=self.root):
                 self.run(lambda: fixes.undo(journal, self.log_change), self.undone)
             return
-        renames = [r for r in renames if scan.is_video(r[1])]
+        renames = [r for r in renames if scan.is_video(r[1]) or os.path.isdir(r[1])]
         sample = "\n".join(os.path.basename(new) for _, new in renames[:8])
         if len(renames) > 8:
             sample += f"\n... and {len(renames) - 8} more"
-        if messagebox.askyesno("Undo", f"Put these {len(renames)} video(s) back where and how they were?\n\n{sample}",
+        if messagebox.askyesno("Undo", f"Put these {len(renames)} item(s) back where and how they were?\n\n{sample}",
                                parent=self.root):
             self.run(lambda: fixes.undo(journal, self.log_change), self.undone)
 
     def undone(self, done):
-        done = [r for r in done if scan.is_video(r[1] or r[0])]
+        done = [r for r in done if scan.is_video(r[1] or r[0]) or (r[1] and os.path.isdir(r[1]))]
+        review.moved(done)
         self.renamed += done
         self.say(f"{len(done)} rename(s) undone.", "done" if done else "warn")
         last = scan.latest_scan()

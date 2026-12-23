@@ -29,7 +29,8 @@ class Film:
     @property
     def name(self):
         """The folder name Jellyfin recommends."""
-        name = fixes.safe_name(f"{self.title} ({self.year})" if self.year else self.title)
+        title = scan.drop_article(self.title)
+        name = fixes.safe_name(f"{title} ({self.year})" if self.year else title)
         return f"{name} {self.tag}".strip()
 
     def __str__(self):

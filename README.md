@@ -70,11 +70,20 @@ Automatic fixes so far:
   Jellyfin** sets each title and description from the NFO files. Avoid Jellyfin's
   "Replace all metadata" on these courses: it puts the file names back as titles.
 
+- **Starts with A, An or The.** Renames movie folders (with the files in them),
+  lone movie files and show folders. Loose movies and episodes are renamed by
+  the fixes above.
 - **Stray files.** Moves leftovers (old copies, temporary files) into a
   `_set_aside` folder in the same video folder. Nothing is deleted: empty that
   folder yourself when you are sure. PDFs, such as course guidebooks, are kept.
 
-The other issues are listed for you to deal with.
+The other issues are listed for you to deal with. **Broken video** lists files
+under 1 MB, which have usually failed to copy or convert.
+
+In those lists, select rows and press **Looks fine** to stop them being shown;
+**Show hidden** brings them into view, and **Show again** restores them. A scan
+also hides title and year differences where the file is about as long as the
+matched film. That is good evidence, not proof.
 
 **Check running times** (needs Jellyfin) finds movies matched to the wrong film,
 such as a remake in place of the original: it compares each file's length with
@@ -82,6 +91,9 @@ the matched film and with other films of the same title, using running times
 from Wikidata. Tick the rows you agree with and **Apply**; this re-identifies
 them in Jellyfin (files are not touched) and can be undone. Scan again before
 moving those movies.
+
+New names leave off a leading "A", "An" or "The" so that files sort sensibly
+(`Lion King (1994)`). Jellyfin still shows the full title.
 
 **Import movies** gives each new movie a folder of its own,
 `Title (Year) [tmdbid-N]`, in the library you pick. The film is found from the

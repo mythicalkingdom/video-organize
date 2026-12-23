@@ -11,6 +11,7 @@ import courses  # noqa: E402
 import fixes  # noqa: E402
 import importer  # noqa: E402
 import movie_import  # noqa: E402
+import review  # noqa: E402
 import runtimes  # noqa: E402
 import scan  # noqa: E402
 
@@ -146,10 +147,10 @@ class FixTests(unittest.TestCase):
         files = [self.make(f"tv/S/Season_01/{n}.mp4") for n in
                  ("The Show S01E01", "The Show S01E02", "the show S01E03", "Show S01E04")]
         changes = fixes.plan("show_name", files[2:])
-        self.assertEqual([c.problem for c in changes], ["", ""])
+        self.assertEqual([c.problem for c in changes], ["", "", ""])
         journal, done = fixes.apply(changes)
         season = os.path.dirname(files[0])
-        self.assertEqual(sorted(os.listdir(season)), [f"The Show S01E0{n}.mp4" for n in range(1, 5)])
+        self.assertEqual(sorted(os.listdir(season)), [f"Show S01E0{n}.mp4" for n in range(1, 5)])
         fixes.undo(journal)
         self.assertIn("the show S01E03.mp4", os.listdir(season))
 
@@ -243,9 +244,9 @@ class FixTests(unittest.TestCase):
         items = importer.plan(importer.videos_in(os.path.join(self.dir, "new")), show, "tv", 2,
                               importer.next_number(show, 2), "dvd")
         got = {os.path.basename(i.source): (os.path.basename(i.target), bool(i.problem)) for i in items}
-        self.assertEqual(got["Disc_Title2.mkv"], ("The Show S02E04 - [dvd].mkv", False))
-        self.assertEqual(got["Disc_Title10.mkv"], ("The Show S02E05 - [dvd].mkv", False))
-        self.assertEqual(got[os.path.basename(files[2])], ("The Show S02E09 Finale - [dvd].mp4", False))
+        self.assertEqual(got["Disc_Title2.mkv"], ("Show S02E04 - [dvd].mkv", False))
+        self.assertEqual(got["Disc_Title10.mkv"], ("Show S02E05 - [dvd].mkv", False))
+        self.assertEqual(got[os.path.basename(files[2])], ("Show S02E09 Finale - [dvd].mp4", False))
         self.assertTrue(got["Y S02E03.mp4"][1])
 
     def test_import_course_copy_move_and_undo(self):
@@ -298,11 +299,68 @@ class FixTests(unittest.TestCase):
         fixes.undo(fixes.last_journal()[0])
         self.assertEqual(os.listdir(library), [])
 
+    def test_broken_video_is_listed(self):
+        small = self.make("tv/A/Season_01/A S01E01.mp4")
+        big = self.make("tv/A/Season_01/A S01E02.mp4", "x" * scan.TOO_SMALL)
+        found = scan.find_issues([small, big], [(os.path.join(self.dir, "tv"), "tv")])
+        self.assertEqual([p for c, p, _ in found if c == "broken"], [small])
+
+    def test_looks_fine_and_length_fits(self):
+        real = review.FILE, runtimes.wikidata_minutes
+        review.FILE = os.path.join(self.dir, "data", "looks_fine.json")
+        runtimes.wikidata_minutes = lambda ids: {"1": [100.0], "2": [50.0]}
+        self.addCleanup(lambda: (setattr(review, "FILE", real[0]),
+                                 setattr(runtimes, "wikidata_minutes", real[1])))
+        review.mark([("duplicate", "/a"), ("unidentified", "/b")])
+        review.moved([("/a", "/c")])
+        self.assertEqual(review.marked(), {("duplicate", "/c"), ("unidentified", "/b")})
+        review.mark([("duplicate", "/c")], fine=False)
+        self.assertEqual(review.marked(), {("unidentified", "/b")})
+        items = [{"Type": "Movie", "local": p, "RunTimeTicks": 101 * 6e8, "ProviderIds": {"Tmdb": t}}
+                 for p, t in (("/x", "1"), ("/y", "2"))]
+        issues = [("title_differs", "/x", ""), ("title_differs", "/y", ""), ("duplicate", "/x", "")]
+        self.assertEqual(review.check_lengths(issues, {"items": items}, self.dir), 1)
+        self.assertEqual(review.length_ok(self.dir), {("title_differs", "/x")})
+
+    def test_leading_article_is_left_off_names(self):
+        from collections import Counter
+        self.assertEqual(scan.drop_article("The Lion King"), "Lion King")
+        self.assertEqual(scan.drop_article("an_Affair_to_Remember"), "Affair_to_Remember")
+        for name in ("A-Team", "A.I. Artificial Intelligence", "Theodora", "The"):
+            self.assertEqual(scan.drop_article(name), name)
+        self.assertEqual(movie_import.Film("The Lion King", 1994, "8587").name, "Lion King (1994) [tmdbid-8587]")
+        self.assertEqual(fixes.movie_target("/m/The Ring.mp4", None)[0], "Ring")
+        self.assertEqual(scan.show_name(Counter({"The_Waltons_": 3}), "The Waltons"), "Waltons")
+        self.assertEqual(scan.show_name(Counter({"The Waltons ": 3, "Waltons ": 1}), "x"), "Waltons")
+
+    def test_article_folders_and_files(self):
+        movies, tv = os.path.join(self.dir, "movies"), os.path.join(self.dir, "tv")
+        roots = [(movies, "movies"), (tv, "tv")]
+        real = fixes.settings.load
+        fixes.settings.load = lambda: {"folders": [{"path": p, "kind": k} for p, k in roots]}
+        self.addCleanup(setattr, fixes.settings, "load", real)
+        name = "The Ring (2002) [tmdbid-565]"
+        files = [self.make(f"movies/Sci/{name}/{name} - [dvd].mp4"), self.make(f"movies/Sci/{name}/{name}.nfo"),
+                 self.make("movies/Solo/An Affair.mp4"), self.make("movies/Solo/An Affair.srt"),
+                 self.make("tv/The Show/Season_01/Show S01E01.mp4")]
+        found = [p for c, p, _ in scan.find_issues(files, roots) if c == "article"]
+        self.assertEqual(sorted(os.path.relpath(p, self.dir) for p in found),
+                         [f"movies/Sci/{name}", "movies/Solo/An Affair.mp4", "tv/The Show"])
+        journal, done = fixes.apply(fixes.plan("article", found))
+        self.assertEqual(len(done), 3)
+        short = "Ring (2002) [tmdbid-565]"
+        self.assertEqual(sorted(os.listdir(os.path.join(movies, "Sci", short))),
+                         [f"{short} - [dvd].mp4", f"{short}.nfo"])
+        self.assertEqual(sorted(os.listdir(os.path.join(movies, "Solo"))), ["Affair.mp4", "Affair.srt"])
+        self.assertTrue(os.path.isfile(os.path.join(tv, "Show", "Season_01", "Show S01E01.mp4")))
+        fixes.undo(journal)
+        self.assertTrue(all(os.path.isfile(f) for f in files))
+
     def test_scan_without_jellyfin(self):
         files = [self.make("movies/Onemp4"), self.make("movies/Two.mp4"),
                  self.make("tv/Show/Season_01/Show S02E01.mp4")]
         folders = [(os.path.join(self.dir, "movies"), "movies"), (os.path.join(self.dir, "tv"), "tv")]
-        codes = sorted(code for code, _, _ in scan.find_issues(files, folders))
+        codes = sorted(code for code, _, _ in scan.find_issues(files, folders) if code != "broken")
         self.assertEqual(codes, ["loose_movie", "loose_movie", "no_dot", "season_folder"])
 
 
