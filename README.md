@@ -3,9 +3,21 @@
 Finds naming and organization problems in a video library, previews the fixes,
 applies them and can undo them. It works on its own; Jellyfin is optional.
 
+This is early software that renames and moves your files. Keep a backup, and try
+one file before a batch.
+
+## Download
+
+From the [Releases](https://github.com/mythicalkingdom/video-organize/releases) page:
+
+- **Windows:** run `VideoOrganize_setup.exe`. Python is not needed. It is not
+  signed, so SmartScreen may warn on first run ("More info", "Run anyway").
+- **Debian/Ubuntu:** `sudo apt install ./video-organize_<version>_all.deb`
+
 ## Requirements
 
-Python 3.10 or newer with Tk, and nothing else to install.
+To run from source: Python 3.11 or newer with Tk, and nothing else to install.
+`ffmpeg` (for `ffprobe`) is optional; movie import uses it to read file lengths.
 
 - Debian/Ubuntu: `sudo apt install python3-tk`
 - Windows: the python.org installer includes Tk

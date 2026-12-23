@@ -6,7 +6,8 @@ Architecture: all
 Depends: python3 (>= 3.11), python3-tk
 Recommends: ffmpeg, xdg-utils
 Installed-Size: @SIZE@
-Maintainer: Local build <noreply@localhost>
+Maintainer: mythicalkingdom <noreply@localhost>
+Homepage: https://github.com/mythicalkingdom/video-organize
 Description: tidy a video library used with Jellyfin
  Scans movie, TV and course folders, compares them with a Jellyfin server,
  and previews renames and moves before applying them, with undo. Also imports

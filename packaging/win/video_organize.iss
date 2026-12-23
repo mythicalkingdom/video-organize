@@ -8,6 +8,7 @@
   #define MyAppVersion "0.0.0"      ; normally passed in: ISCC /DMyAppVersion=<__version__>
 #endif
 #define MyAppPublisher "mythicalkingdom"
+#define MyAppURL "https://github.com/mythicalkingdom/video-organize"
 #define MyAppExeName "VideoOrganize.exe"
 
 [Setup]
@@ -15,6 +16,9 @@ AppId={{3E8B5A72-1C4D-4F0E-B6A9-7D2F9C1E4B85}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}
+AppUpdatesURL={#MyAppURL}
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes

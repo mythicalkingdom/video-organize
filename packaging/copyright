@@ -1,5 +1,6 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: Video Organize
+Source: https://github.com/mythicalkingdom/video-organize
 
 Files: *
 Copyright: 2026 the Video Organize authors
