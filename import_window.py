@@ -20,7 +20,7 @@ class ImportWindow(tk.Toplevel):
         self.title("Import")
         self.transient(app.root)
         self.geometry("1100x700")
-        self.sources, self.numbers, self.items = [], {}, []
+        self.sources, self.numbers, self.counts, self.items = [], {}, {}, []
         self.cfg = settings.load()
         self.shows = importer.shows(self.cfg)
 
@@ -38,6 +38,7 @@ class ImportWindow(tk.Toplevel):
         flat_button(row, "Move up", lambda: self.shift(-1), ui, primary=False).pack(side=tk.LEFT, padx=8)
         flat_button(row, "Move down", lambda: self.shift(1), ui, primary=False).pack(side=tk.LEFT)
         flat_button(row, "Set episode number...", self.set_number, ui, primary=False).pack(side=tk.LEFT, padx=8)
+        flat_button(row, "Episodes in file...", self.set_count, ui, primary=False).pack(side=tk.LEFT)
 
         row = tk.Frame(main, bg="white")
         row.pack(fill=tk.X, pady=(0, 6))
@@ -69,7 +70,7 @@ class ImportWindow(tk.Toplevel):
 
         outer, box = section(main, "Files, in episode order", ui, expand=True)
         outer.pack(fill=tk.BOTH, expand=True)
-        self.tree = scrolled_tree(box, [("source", "File now", 330, True), ("episode", "Episode", 80, False),
+        self.tree = scrolled_tree(box, [("source", "File now", 330, True), ("episode", "Episode", 110, False),
                                         ("target", "Will be", 450, True), ("problem", "Problem", 170, True)], ui)
         self.tree.tag_configure("blocked", foreground=AMBER)
         self.tree.bind("<<TreeviewSelect>>", self.show_full)
@@ -101,7 +102,9 @@ class ImportWindow(tk.Toplevel):
 
     def remove(self):
         for index in sorted(self.selected(), reverse=True):
-            self.numbers.pop(self.sources.pop(index), None)
+            source = self.sources.pop(index)
+            self.numbers.pop(source, None)
+            self.counts.pop(source, None)
         self.refresh()
 
     def shift(self, step):
@@ -124,8 +127,20 @@ class ImportWindow(tk.Toplevel):
         first = simpledialog.askinteger("Episode number", "Episode number (further selected files follow on):",
                                         parent=self, minvalue=0)
         if first is not None:
-            for offset, i in enumerate(rows):
-                self.numbers[self.sources[i]] = first + offset
+            for i in rows:
+                self.numbers[self.sources[i]] = first
+                first += self.items[i].last - self.items[i].episode + 1 if self.items else 1
+            self.refresh()
+
+    def set_count(self):
+        rows = self.selected()
+        if not rows:
+            return
+        count = simpledialog.askinteger("Episodes in file", "How many episodes does each selected file hold?",
+                                        parent=self, minvalue=1, maxvalue=10, initialvalue=2)
+        if count:
+            for i in rows:
+                self.counts[self.sources[i]] = count
             self.refresh()
 
     def pick_show(self, _event=None):
@@ -191,10 +206,11 @@ class ImportWindow(tk.Toplevel):
             chosen, message = None, "Season and Start at must be numbers."
         if chosen:
             folder, kind = chosen
-            self.items = importer.plan(self.sources, folder, kind, season, start, self.label.get(), self.numbers)
+            self.items = importer.plan(self.sources, folder, kind, season, start, self.label.get(),
+                                       self.numbers, self.counts)
             for i, item in enumerate(self.items):
                 self.tree.insert("", "end", iid=str(i), values=(
-                    os.path.basename(item.source), f"S{item.season:02}E{item.episode:02}",
+                    os.path.basename(item.source), item.number,
                     os.path.relpath(item.target, os.path.dirname(folder)), item.problem),
                     tags=("blocked",) if item.problem else ())
         else:

@@ -18,8 +18,16 @@ import settings
 from jellyfin import Jellyfin
 DATA_DIR = settings.DATA_DIR
 
-VIDEO_EXT = {".mp4", ".mkv", ".m4v", ".mpg", ".mpeg", ".avi", ".mov", ".webm", ".vob", ".ts", ".iso"}
-SIDECAR_EXT = {".nfo", ".srt", ".sub", ".idx", ".ass", ".jpg", ".jpeg", ".png", ".webp", ".pdf"}
+VIDEO_EXT = {".mp4", ".mkv", ".m4v", ".mpg", ".mpeg", ".avi", ".mov", ".webm", ".vob", ".ts", ".iso",
+             ".wmv", ".m2ts", ".mts", ".flv", ".divx", ".ogm", ".ogv", ".asf", ".3gp", ".rmvb"}
+SIDECAR_EXT = {".nfo", ".srt", ".sub", ".idx", ".ass", ".ssa", ".smi", ".vtt", ".sup", ".mks",
+               ".jpg", ".jpeg", ".png", ".webp", ".tbn", ".pdf",
+               # sound: theme music and audio tracks kept beside a video
+               ".mp3", ".m4a", ".aac", ".ac3", ".eac3", ".dts", ".flac", ".mka", ".ogg", ".wav"}
+# Folders that make up a DVD or Blu-ray copy. Nothing in them is renamed, moved or called stray.
+DISC_DIRS = {"video_ts", "audio_ts", "bdmv", "certificate", "hvdvd_ts"}
+DISC_EXT = {".ifo", ".bup", ".bdmv", ".mpls", ".clpi"}
+KEEP_NAMES = {".ignore", ".plexignore", ".nomedia"}      # they tell media servers what to skip
 EXTRA_DIRS = {"extras", "featurettes", "trailers", "behind the scenes", "deleted scenes",
               "interviews", "shorts", "scenes", "samples", "backdrops", "theme-music"}
 
@@ -49,6 +57,8 @@ CHECKS = [
     ("show_name", "Episode file name differs from the rest of its show"),
     ("course_nfo", "Course lecture NFO missing, broken or empty"),
     ("article", "Movie, show or course name starts with A, An or The"),
+    ("duplicate_episode", "Same episode more than once, with nothing to tell the copies apart"),
+    ("empty_folder", "Folder with nothing in it"),
     ("bad_char", "Name has a character Windows and Samba cannot use"),
     ("stray", "File that is neither a video nor a recognised companion"),
 ]
@@ -134,6 +144,61 @@ def is_video(path):
     return os.path.splitext(path)[1].lower() in VIDEO_EXT or bool(NO_DOT.search(path))
 
 
+def in_disc(path):
+    """Part of a DVD or Blu-ray copy."""
+    return (any(part.lower() in DISC_DIRS for part in path.split(os.sep)[:-1])
+            or os.path.splitext(path)[1].lower() in DISC_EXT)
+
+
+def is_stray(path):
+    """Neither a video nor something that belongs with one."""
+    return not (is_video(path) or in_disc(path) or os.path.basename(path).lower() in KEEP_NAMES
+                or os.path.splitext(path)[1].lower() in SIDECAR_EXT
+                or re.search(r"\.nfo\.old\d*$", path, re.I))
+
+
+def episodes(name):
+    """(season, [episodes], start, end) of the SxxEyy in a file name, or None.
+
+    Understands several in one file: S01E01-E02, S01E01E02 and S01E01-02.
+    """
+    match = EPISODE.search(name)
+    if not match:
+        return None
+    first, end = int(match[2]), match.end()
+    last = first
+    while True:
+        more = re.match(r"(?:[ ._]?-?[ ._]?E(\d{1,4})|-(\d{2}))(?![a-z0-9])(?![ ._]?[a-z]?\d)", name[end:], re.I) \
+            or re.match(r"-?E(\d{1,4})()(?=-?E\d)", name[end:], re.I)
+        if not more:
+            break
+        number = int(more[1] or more[2])
+        if not last < number <= first + 10:         # "S01E01-24 Hours" is a title
+            break
+        last, end = number, end + more.end()
+    return int(match[1]), list(range(first, last + 1)), match.start(), end
+
+
+def empty_folders(folder_list):
+    """Folders with no file anywhere inside them; only the outermost of a nest."""
+    found = []
+    for root, kind in folder_list:
+        empty = set()
+        for folder, dirs, files in os.walk(root, topdown=False):
+            if not files and all(os.path.join(folder, d) in empty for d in dirs):
+                empty.add(folder)
+        for folder in sorted(empty):
+            parts = os.path.relpath(folder, root).split(os.sep)
+            # A movie folder's top level is usually a Jellyfin library, even when empty.
+            if folder == root or SET_ASIDE in parts or (kind == "movies" and len(parts) == 1):
+                continue
+            if any(p.lower() in DISC_DIRS for p in parts):
+                continue
+            if os.path.dirname(folder) not in empty or os.path.dirname(folder) == root:
+                found.append(folder)
+    return found
+
+
 def is_extra(path):
     return any(part.lower() in EXTRA_DIRS for part in path.split(os.sep)[:-1])
 
@@ -153,7 +218,7 @@ def find_issues(files, folder_list, snapshot=None, jf=None):
     def add(code, path, detail=""):
         issues.append((code, path, detail))
 
-    videos = [f for f in files if is_video(f)]
+    videos = [f for f in files if is_video(f) and not in_disc(f)]
     on_disk = set(files)
     known = {}                                  # local file path -> Jellyfin item
     folders = []                                # series folders and disc folders
@@ -262,7 +327,7 @@ def find_issues(files, folder_list, snapshot=None, jf=None):
 
     # Episodes
     prefixes = defaultdict(Counter)
-    episodes = []
+    numbered = []
     for path in videos:
         if not path.startswith(under("tv", "courses")):
             continue
@@ -275,7 +340,7 @@ def find_issues(files, folder_list, snapshot=None, jf=None):
         season, number = int(match[1]), int(match[2])
         prefix = name[:match.start()]
         prefixes[show][prefix] += 1
-        episodes.append((path, show, prefix))
+        numbered.append((path, show, prefix))
         folder = SEASON_DIR.match(parts[-2])
         if folder and int(folder[1]) != season:
             add("season_folder", path, f"folder says season {int(folder[1])}")
@@ -285,7 +350,7 @@ def find_issues(files, folder_list, snapshot=None, jf=None):
             if (js, jn) != (season, number):
                 add("episode_differs", path, f"Jellyfin: season {js} episode {jn}")
     names = {show: show_name(found, os.path.basename(show)) for show, found in prefixes.items()}
-    for path, show, prefix in episodes:
+    for path, show, prefix in numbered:
         if names[show] and prefix != names[show] + " ":
             add("show_name", path, f"should start with '{names[show]}'")
 
@@ -309,9 +374,29 @@ def find_issues(files, folder_list, snapshot=None, jf=None):
     for path in files:
         if any(c in '"*:<>?|\\' for c in os.path.splitdrive(path)[1].replace(os.sep, "/")):
             add("bad_char", path)
-        ext = os.path.splitext(path)[1].lower()
-        if not is_video(path) and ext not in SIDECAR_EXT and not re.search(r"\.nfo\.old\d*$", path, re.I):
+        if is_stray(path):
             add("stray", path)
+
+    import fixes            # imports this module
+    copies = defaultdict(set)       # (show, season, episode, label, part) -> files
+    for path in videos:
+        found = path.startswith(under("tv", "courses")) and not is_extra(path) and episodes(os.path.basename(path))
+        if found:
+            stem = os.path.splitext(os.path.basename(path))[0]
+            part = fixes.PART.search(stem)
+            mark = (frozenset(fixes.split_format(stem)[1].lower().split()),
+                    part[0].lower() if part else "")
+            for number in found[1]:
+                copies[show_folder(path), found[0], number, mark].add(path)
+    repeated = defaultdict(set)     # file -> the others with the same episode
+    for same in copies.values():
+        for path in same if len(same) > 1 else ():
+            repeated[path] |= same - {path}
+    for path, others in sorted(repeated.items()):
+        add("duplicate_episode", path, "also: " + "; ".join(sorted(map(os.path.basename, others))))
+
+    for folder in empty_folders(folder_list):
+        add("empty_folder", folder)
     return issues
 
 

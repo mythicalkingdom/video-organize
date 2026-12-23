@@ -19,6 +19,7 @@ from course_window import CourseWindow
 from import_window import ImportWindow
 from jellyfin import Jellyfin
 from movie_window import MovieWindow
+from nfo_window import NfoWindow
 from runtime_window import RuntimeWindow
 from tag_window import TagWindow
 from ticks import bind_ticks
@@ -33,6 +34,8 @@ MOVES = ("loose_movie", "season_folder", "stray")        # fixes that change a f
 
 SHORT = {
     "broken": "Broken video",
+    "duplicate_episode": "Same episode twice",
+    "empty_folder": "Empty folder",
     "article": "Starts with A, An or The",
     "no_dot": "Missing dot before extension",
     "not_in_jellyfin": "Not listed by Jellyfin",
@@ -198,6 +201,9 @@ class App:
         self.labels_button = flat_button(bar, "Labels...", lambda: TagWindow(self, scrolled_tree), ui,
                                          primary=False)
         self.labels_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.nfo_button = flat_button(bar, "Write NFO files...", lambda: NfoWindow(self, scrolled_tree), ui,
+                                      primary=False)
+        self.nfo_button.pack(side=tk.LEFT, padx=(8, 0))
         self.status = tk.Label(bar, bg="white", fg=MUTED, font=(ui, 11), anchor="w")
         self.status.pack(side=tk.LEFT, padx=12, fill=tk.X, expand=True)
         self.progress = ttk.Progressbar(bar, style="Red.Horizontal.TProgressbar",
@@ -426,7 +432,7 @@ class App:
         title = dict(scan.CHECKS).get(self.code, "Files")
         self.heading.configure(text=title + ("  -  preview" if fixable else
                                              "  -  list only, no automatic fix yet"
-                                             if self.code and self.code != "broken" else ""))
+                                             if self.code and self.code not in fixes.REMOVABLE else ""))
         if self.code == "stray":
             self.heading.configure(text=title + "  -  tick or select files")
         self.files.heading("result", text="New folder" if self.code in MOVES else "New name" if fixable else "Details")
@@ -435,7 +441,10 @@ class App:
         self.fine_button.pack_forget()
         self.broken_row.pack_forget()
         self.apply_button.pack_forget()
-        if self.code in fixes.REMOVABLE:     # these have their own two buttons
+        self.aside_button.pack_forget()
+        if self.code != "empty_folder":      # nothing there to keep
+            self.aside_button.pack(side=tk.LEFT, before=self.delete_button)
+        if self.code in fixes.REMOVABLE:     # these have their own buttons
             self.broken_row.pack(side=tk.BOTTOM, fill=tk.X, pady=(8, 0), after=self.actions)
         if self.code in review.CODES:
             self.fine_button.pack(side=tk.LEFT, padx=8, after=self.undo_button)

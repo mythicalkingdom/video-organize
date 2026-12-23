@@ -8,7 +8,7 @@ import settings
 
 # Lists with no automatic fix: their rows can be marked "Looks fine".
 CODES = ("broken", "not_in_jellyfin", "gone", "unidentified", "title_differs", "year_differs",
-         "duplicate", "episode_differs", "bad_char")
+         "duplicate", "episode_differs", "bad_char", "duplicate_episode")
 FILE = os.path.join(settings.DATA_DIR, "looks_fine.json")
 LENGTH_FILE = "length_ok.json"      # written into each scan folder
 

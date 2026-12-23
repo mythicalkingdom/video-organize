@@ -22,6 +22,13 @@ class Item:
     episode: int = 0
     problem: str = ""
     extras: list = field(default_factory=list)      # companion files: (source, target)
+    last: int = 0                                   # last episode, when the file holds several
+
+    @property
+    def number(self):
+        """S01E02, or S01E02-E03."""
+        text = f"S{self.season:02}E{self.episode:02}"
+        return text + f"-E{self.last:02}" if self.last > self.episode else text
 
 
 def shows(cfg):
@@ -51,10 +58,10 @@ def existing(show):
     episodes, prefixes = set(), Counter()
     for parent, _, names in os.walk(show):
         for name in names:
-            match = scan.EPISODE.search(name)
+            match = scan.episodes(name)
             if match and scan.is_video(name):
-                episodes.add((int(match[1]), int(match[2])))
-                prefixes[name[:match.start()]] += 1
+                episodes.update((match[0], number) for number in match[1])
+                prefixes[name[:match[2]]] += 1
     return episodes, prefixes
 
 
@@ -63,25 +70,26 @@ def next_number(show, season):
 
 
 def name_parts(source, kind):
-    """(season or None, episode or None, title) found in a source file name."""
+    """(season or None, [episodes], title) found in a source file name."""
     stem = os.path.splitext(os.path.basename(source))[0]
-    match = scan.EPISODE.search(stem)
+    match = scan.episodes(stem)
     if match:
-        title = fixes.QUALITY.sub("", stem[match.end():]).strip(" -_.")
-        return int(match[1]), int(match[2]), title
+        title = fixes.QUALITY.sub("", stem[match[3]:]).strip(" -_.")
+        return match[0], match[1], title
     match = fixes.NUMBERED.search(stem) or (kind == "courses" and fixes.LECTURE.search(stem))
     if match:
         title = stem[match.end():].strip(" -_.") if kind == "tv" else ""
-        return None, int(match[1]), title
-    return None, None, ""
+        return None, [int(match[1])], title
+    return None, [], ""
 
 
-def plan(sources, show, kind, season, start, label="", numbers=None):
-    """Where each source would go. numbers overrides episode numbers: {source: n}.
+def plan(sources, show, kind, season, start, label="", numbers=None, counts=None):
+    """Where each source would go. numbers overrides episode numbers: {source: n};
+    counts says how many episodes a file holds: {source: n}.
 
     Numbers come from the file name when it has one; the rest count up from start.
     """
-    numbers = numbers or {}
+    numbers, counts = numbers or {}, counts or {}
     have, prefixes = existing(show)
     common = prefixes.most_common(1)[0][0] if prefixes else ""
     prefix = (scan.show_name(prefixes, os.path.basename(show)) or scan.clean_prefix(common)
@@ -94,13 +102,15 @@ def plan(sources, show, kind, season, start, label="", numbers=None):
         if kind == "courses" or found_season is None:
             found_season = season
         item = Item(source, season=found_season)
+        count = counts.get(source) or len(found) or 1
         if source in numbers:
             item.episode = numbers[source]
-        elif found is not None:
-            item.episode = found
+        elif found:
+            item.episode = found[0]
         else:
-            item.episode, counter = counter, counter + 1
-        name = f"{prefix} S{item.season:02}E{item.episode:02}"
+            item.episode, counter = counter, counter + count
+        item.last = item.episode + count - 1
+        name = f"{prefix} {item.number}"
         if title:
             name += f" {title}"
         if label:
@@ -110,20 +120,22 @@ def plan(sources, show, kind, season, start, label="", numbers=None):
         if kind == "tv":                            # courses keep their lectures together
             folder = os.path.join(show, f"Season_{item.season:02}")
         item.target = os.path.join(folder, name + ext)
-        key = (item.season, item.episode)
+        keys = [(item.season, n) for n in range(item.episode, item.last + 1)]
+        exists = next((n for s, n in keys if (s, n) in have), None)
+        twice = next((n for s, n in keys if (s, n) in taken), None)
         if not os.path.isfile(source):
             item.problem = "file is no longer there"
         elif not ext:
             item.problem = "no file extension"
         elif source.startswith(show + os.sep):
             item.problem = "already in this show"
-        elif key in have:
-            item.problem = f"S{key[0]:02}E{key[1]:02} already exists"
-        elif key in taken:
-            item.problem = f"two files would be S{key[0]:02}E{key[1]:02}"
+        elif exists is not None:
+            item.problem = f"S{item.season:02}E{exists:02} already exists"
+        elif twice is not None:
+            item.problem = f"two files would be S{item.season:02}E{twice:02}"
         elif folders.names(folder).get((name + ext).lower()):
             item.problem = "new name is taken"
-        taken.add(key)
+        taken.update(keys)
         item.extras = [(os.path.join(os.path.dirname(source), n), os.path.join(folder, name + rest))
                        for n, rest in fixes.companions(source, folders)]
         items.append(item)

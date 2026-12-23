@@ -28,7 +28,7 @@ BARE_FORMAT = re.compile(r"(?<![a-z0-9])(3d|sbs|tab|mvc|720p|1080p|2160p)(?![a-z
 FORMAT_WORDS = {"3d", "sbs", "tab", "mvc", "720p", "1080p"}
 # What may follow a video's name in the name of a file that belongs to it.
 COMPANION = re.compile(r"(-(poster|fanart|thumb|banner|logo|backdrop))?(\.[a-z]{2,3})?(\.(forced|sdh|default))?"
-                       r"(\.(nfo|srt|sub|idx|ass|jpg|jpeg|png|webp)|\.trickplay)", re.I)
+                       r"(\.(nfo|srt|sub|idx|ass|ssa|smi|vtt|sup|mks|mka|ac3|eac3|dts|jpg|jpeg|png|webp|tbn)|\.trickplay)", re.I)
 
 
 @dataclass
@@ -107,7 +107,7 @@ def plan_dots(paths):
 
 # ---- one folder per movie
 def safe_name(text):
-    text = re.sub(r"\s*:\s*", " - ", text)
+    text = text.replace(":", " ")
     text = re.sub(r'[<>"/\\|?*\x00-\x1f]', "", text)
     return re.sub(r"\s+", " ", text).strip(" .")
 
@@ -336,7 +336,7 @@ def plan_stray(paths):
     folders, changes = Folders(), []
     for old in paths:
         root = next((r for r, _ in folder_list if old.startswith(r + os.sep)), None)
-        keep = os.path.splitext(old)[1].lower() in scan.SIDECAR_EXT      # from an older scan
+        keep = not scan.is_video(old) and not scan.is_stray(old)         # from an older scan
         if root and folders.has(old) and not keep:
             new = os.path.join(root, scan.SET_ASIDE, os.path.relpath(old, root))
             marker = os.path.join(root, scan.SET_ASIDE, ".ignore")      # tells Jellyfin to skip it
@@ -436,11 +436,16 @@ def still_broken(path):
 
 def still_stray(path):
     """A leftover that is still there, never a video or a video's companion."""
-    return (not os.path.islink(path) and os.path.isfile(path) and not scan.is_video(path)
-            and os.path.splitext(path)[1].lower() not in scan.SIDECAR_EXT)
+    return not os.path.islink(path) and os.path.isfile(path) and scan.is_stray(path)
 
 
-REMOVABLE = {"broken": still_broken, "stray": still_stray}      # check code -> may it still go?
+def still_empty(path):
+    """A folder with no file anywhere inside it."""
+    return (os.path.isdir(path) and not os.path.islink(path)
+            and not any(files for _, _, files in os.walk(path)))
+
+
+REMOVABLE = {"broken": still_broken, "stray": still_stray, "empty_folder": still_empty}      # check code -> may it still go?
 
 
 def delete(code, paths, log=lambda path, error: None):
@@ -452,7 +457,11 @@ def delete(code, paths, log=lambda path, error: None):
             error = "it is gone, or is no longer what the scan found"
         else:
             try:
-                os.remove(path)
+                if os.path.isdir(path):
+                    for folder, _, _ in os.walk(path, topdown=False):
+                        os.rmdir(folder)        # refuses anything that is not empty
+                else:
+                    os.remove(path)
                 deleted.append(path)
             except OSError as failure:
                 error = failure.strerror

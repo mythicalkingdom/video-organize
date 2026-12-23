@@ -89,7 +89,19 @@ Automatic fixes so far:
   `_set_aside` folder in the same video folder. Nothing is deleted: empty that
   folder yourself when you are sure. PDFs, such as course guidebooks, are kept.
 
-The other issues are listed for you to deal with. **Broken video** lists files
+**Same episode twice** lists episodes you have more than once. Copies with
+different labels (`[dvd]`, `[720p]`, `3D`) or part numbers are not listed.
+**Empty folder** lists folders with nothing in them; select and **Delete...**.
+
+The other issues are listed for you to deal with.
+
+## Writing NFO files
+
+**Write NFO files...** lists the movies, shows, seasons and episodes that have no
+NFO file, a backup of their details kept beside the videos. Tick the ones you
+want and Jellyfin writes them, by saving each item again unchanged. It needs the
+API key of your server, the NFO metadata saver turned on for the library, and
+permission for Jellyfin to write to the video folders. **Broken video** lists files
 under 1 MB, which have usually failed to copy or convert. Select rows there and
 **Move to set aside** (undoable, into `_set_aside`) or **Delete...** (permanent,
 after a confirmation). Then **Tell Jellyfin**. A file that has been replaced by a
@@ -138,6 +150,8 @@ column and double-click a row to choose another or type the name yourself. Add a
 **Import TV** names new files and files them into a TV show or course:
 
 1. Add files or a folder, and choose the show or course (or make a new one).
+   A file holding several episodes is recognised from `S01E01-E02` (or
+   `S01E01E02`); otherwise select it and use **Episodes in file...**.
 2. Episode numbers come from `S02E05`, `Episode 5` or (courses) `Lect05` in the
    file name. Other files are numbered in list order, from **Start at**, which
    begins after the last episode you have. Reorder or set numbers as needed.

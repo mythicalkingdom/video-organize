@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import courses  # noqa: E402
 import fixes  # noqa: E402
 import importer  # noqa: E402
+import nfo
 from jellyfin import Jellyfin  # noqa: E402
 import movie_import  # noqa: E402
 import review  # noqa: E402
@@ -451,6 +452,91 @@ class FixTests(unittest.TestCase):
         self.addCleanup(setattr, os, "rename", real)
         fixes.rename(old, new, old + ".renaming")
         self.assertEqual(os.listdir(os.path.dirname(new)), ["A.mp4"])
+
+    def test_nothing_playable_is_called_stray(self):
+        keep = ["a.wmv", "a.m2ts", "a.vtt", "a.smi", "theme.mp3", ".ignore", "Disc/VIDEO_TS/VTS_01_0.IFO",
+                "Disc/VIDEO_TS/VTS_01_1.VOB", "Disc/BDMV/STREAM/00001.m2ts", "Disc/BDMV/index.bdmv"]
+        for name in keep:
+            self.assertFalse(scan.is_stray(os.path.join(self.dir, *name.split("/"))), name)
+        self.assertTrue(scan.is_stray("/x/a.bak"))
+        files = [self.make("movies/Disc/VIDEO_TS/VTS_01_1.VOB"), self.make("movies/Disc/VIDEO_TS/VTS_02_1.VOB")]
+        found = scan.find_issues(files, [(os.path.join(self.dir, "movies"), "movies")])
+        self.assertEqual(found, [])
+
+    def test_episodes_in_a_name(self):
+        for name, wanted in (("S01E01", [1]), ("S01E01-E02", [1, 2]), ("S01E01E02E03", [1, 2, 3]),
+                             ("S01E05-06 Title", [5, 6]), ("S01E01-24 Hours", [1]), ("S01E02 - 1999", [2]),
+                             ("S01E03 Easy Money", [3])):
+            self.assertEqual(scan.episodes(f"Show {name}")[1], wanted, name)
+
+    def test_duplicate_episodes_and_empty_folders(self):
+        files = [self.make(f"tv/A/Season_01/{n}") for n in
+                 ("A S01E01.mp4", "A S01E01 Pilot.mp4", "A S01E02.mp4", "A S01E02 - [dvd].mp4",
+                  "A S01E03 Part 1.mp4", "A S01E03 Part 2.mp4", "A S01E04-E05.mp4", "A S01E05.mp4")]
+        os.makedirs(os.path.join(self.dir, "tv", "B", "Season_01"))
+        os.makedirs(os.path.join(self.dir, "movies", "Kids"))
+        folders = [(os.path.join(self.dir, "tv"), "tv"), (os.path.join(self.dir, "movies"), "movies")]
+        found = scan.find_issues(files, folders)
+        twice = sorted(os.path.basename(p) for c, p, _ in found if c == "duplicate_episode")
+        self.assertEqual(twice, ["A S01E01 Pilot.mp4", "A S01E01.mp4", "A S01E04-E05.mp4", "A S01E05.mp4"])
+        empty = [p for c, p, _ in found if c == "empty_folder"]
+        self.assertEqual(empty, [os.path.join(self.dir, "tv", "B")])
+        self.assertEqual(fixes.delete("empty_folder", empty), empty)
+        self.assertFalse(os.path.exists(empty[0]))
+
+    def test_import_several_episodes_in_one_file(self):
+        show = os.path.join(self.dir, "tv", "Show")
+        self.make("tv/Show/Season_01/Show S01E01-E02.mp4")
+        self.assertEqual(importer.next_number(show, 1), 3)
+        files = [self.make(f"new/{n}.mkv") for n in ("x S01E02", "y S01E03E04 Finale", "title1", "title2")]
+        items = importer.plan(files, show, "tv", 1, 5, counts={files[2]: 2})
+        self.assertEqual([i.number for i in items], ["S01E02", "S01E03-E04", "S01E05-E06", "S01E07"])
+        self.assertEqual([bool(i.problem) for i in items], [True, False, False, False])
+        self.assertEqual(os.path.basename(items[1].target), "Show S01E03-E04 Finale.mkv")
+
+    def test_write_nfo_files(self):
+        root = os.path.join(self.dir, "tv")
+        video = self.make("tv/Show/Season_01/Show S01E01.mp4")
+        self.make("tv/Show/Season_01/Show S01E02.mp4")
+        self.make("tv/Show/Season_01/Show S01E02.nfo")
+        show = os.path.join(root, "Show")
+
+        class Fake:
+            saved = []
+            refuse = False
+
+            def get(self, path):
+                if path == "/Users":
+                    return [{"Id": "u", "Policy": {"IsAdministrator": True}}]
+                return [{"Name": "TV", "Locations": [root], "LibraryOptions": {"MetadataSavers": ["Nfo"]}}]
+
+            def items(self, **query):
+                for n, (kind, path) in enumerate((("Series", show), ("Episode", video),
+                                                  ("Episode", video.replace("E01", "E02")))):
+                    yield {"Id": str(n), "Type": kind, "Name": kind, "Path": path, "LocationType": "FileSystem"}
+
+            def local_path(self, path):
+                return path
+
+            def set_fields(self, user, item, fields):
+                self.saved.append((item, fields))
+                if not self.refuse:
+                    name = os.path.join(show, "tvshow.nfo") if item == "0" else video[:-4] + ".nfo"
+                    open(name, "w").close()
+
+        jf = Fake()
+        rows = nfo.missing(jf, [(root, "tv")], lambda text: None)
+        self.assertEqual([(r["kind"], r["problem"]) for r in rows], [("Series", ""), ("Episode", "")])
+        jf.refuse = True
+        written, failed = nfo.write(jf, rows, lambda text: None, wait=(0,))
+        self.assertEqual((written, len(failed)), ([], 2))
+        jf.refuse = False
+        written, failed = nfo.write(jf, rows, lambda text: None, wait=(0,))
+        self.assertEqual((written, failed), (["0", "1"], []))
+        self.assertEqual({str(f) for _, f in jf.saved}, {"{}"})
+        self.assertEqual(nfo.missing(jf, [(root, "tv")], lambda text: None), [])
+        self.assertEqual(nfo.saving_on(video, [{"Name": "TV", "Locations": [root],
+                                                "LibraryOptions": {"MetadataSavers": []}}]), ("TV", False))
 
     def test_scan_without_jellyfin(self):
         files = [self.make("movies/Onemp4"), self.make("movies/Two.mp4"),
