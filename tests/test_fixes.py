@@ -39,6 +39,7 @@ class FixTests(unittest.TestCase):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
             f.write(text)
+        os.utime(path, (1e9, 1e9))      # long finished, as far as import is concerned
         return path
 
     def test_add_dot(self):
@@ -257,6 +258,22 @@ class FixTests(unittest.TestCase):
         self.assertEqual(got["Disc_Title10.mkv"], ("Show S02E05 - [dvd].mkv", False))
         self.assertEqual(got[os.path.basename(files[2])], ("Show S02E09 Finale - [dvd].mp4", False))
         self.assertTrue(got["Y S02E03.mp4"][1])
+
+    def test_import_waits_for_unfinished_files(self):
+        show = os.path.join(self.dir, "tv", "Show")
+        done, growing, temp = (self.make(f"new/{n}") for n in
+                               ("x S01E01.mkv", "x S01E02.mkv", "x S01E03.mkv"))
+        other = self.make("new/x S01E03.tmp.mkv")
+        self.make("new/x S01E01.tmp.json")          # not a sign of work
+        os.utime(growing)
+        items = importer.plan([done, growing, temp, other], show, "tv", 1, 1)
+        self.assertEqual([i.problem.startswith(importer.BUSY) for i in items], [False, True, True, True])
+        ready = items[0]
+        os.utime(done)                              # changed after the preview
+        errors = []
+        self.assertEqual(importer.run([ready], True, lambda i, e: errors.append(e)), [])
+        self.assertIn(importer.BUSY, errors[0])
+        self.assertTrue(os.path.exists(done))
 
     def test_import_course_copy_move_and_undo(self):
         course = os.path.join(self.dir, "gc", "Art (TGC1)")

@@ -160,6 +160,8 @@ def plan(entries, library, have=None):
             item.problem = "file is no longer there"
         elif not ext:
             item.problem = "no file extension"
+        elif importer.being_written(source):
+            item.problem = importer.being_written(source)
         elif fixes.PART.search(stem):
             item.problem = "one of several parts: add by hand"
         elif fixes.EXTRA.search(stem):

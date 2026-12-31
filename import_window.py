@@ -333,6 +333,7 @@ class ImportWindow(tk.Toplevel):
             for i, source in enumerate(self.sources):
                 self.tree.insert("", "end", iid=str(i), values=(os.path.basename(source), "", "", ""))
         self.tree.selection_set([row for row in keep if self.tree.exists(row)])
+        self.recheck(any(i.problem.startswith(importer.BUSY) for i in self.items))
         ready = [i for i in self.items if not i.problem]
         size = sum(os.path.getsize(i.source) for i in ready)
         if self.sources and not chosen and not message and self.guess:
@@ -344,6 +345,23 @@ class ImportWindow(tk.Toplevel):
         word = "Move" if self.move.get() else "Copy"
         self.go_button.configure(text=f"{word} {len(ready)} file{'' if len(ready) == 1 else 's'}",
                                  state="normal" if ready and not self.app.busy else "disabled")
+
+    def recheck(self, waiting):
+        """Look again in a while if a file is unfinished."""
+        if getattr(self, "timer", None):
+            self.after_cancel(self.timer)
+        self.timer = self.after(15000, self.look_again) if waiting else None
+
+    def look_again(self):
+        self.timer = None
+        if self.app.busy:
+            self.recheck(True)
+        else:
+            self.refresh()
+
+    def destroy(self):
+        self.recheck(False)
+        super().destroy()
 
     def show_full(self, _event=None):
         rows = self.selected()

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -54,6 +55,35 @@ def videos_in(folder):
     found = [os.path.join(parent, name) for parent, _, names in os.walk(folder)
              for name in names if scan.is_video(name)]
     return sorted(found, key=natural)
+
+
+BUSY = "still being written"
+QUIET = 60      # seconds a file must have been left alone
+TEMPORARY = re.compile(r"\.tmp\.[^.]+$|\.part$|^\..+\.part\d*\.[^.]+$", re.IGNORECASE)
+
+
+def being_written(source):
+    """Why this file looks unfinished, or ""."""
+    folder, name = os.path.split(source)
+    if TEMPORARY.search(name):
+        return f"{BUSY}: a temporary file"
+    stem = os.path.splitext(name)[0]
+    starts = (f"{stem}.tmp.", f"{name}.tmp", f"{name}.part", f".{stem}.part", f".{name}.part")
+    try:
+        for other in os.listdir(folder or "."):
+            # ".tmp.json" and the like belong to a program's notes, not the video
+            if other.startswith(starts) and (scan.is_video(other) or other.endswith((".part", ".tmp"))):
+                return f"{BUSY}: {other} is beside it"
+        if abs(time.time() - os.path.getmtime(source)) < QUIET:
+            return f"{BUSY}: changed in the last minute"
+    except OSError:
+        pass        # a missing file is reported as such
+    return ""
+
+
+def stamp(path):
+    info = os.stat(path)
+    return info.st_size, info.st_mtime_ns
 
 
 def existing(show):
@@ -134,12 +164,15 @@ def plan(sources, show, kind, season, start, label="", numbers=None, counts=None
             folder = os.path.join(show, f"Season_{item.season:02}")
         item.target = os.path.join(folder, name + ext)
         keys = [(item.season, n) for n in range(item.episode, item.last + 1)]
+        busy = being_written(source)
         exists = next((n for s, n in keys if (s, n) in have), None)
         twice = next((n for s, n in keys if (s, n) in taken), None)
         if not os.path.isfile(source):
             item.problem = "file is no longer there"
         elif not ext:
             item.problem = "no file extension"
+        elif busy:
+            item.problem = busy
         elif source.startswith(show + os.sep):
             item.problem = "already in this show"
         elif exists is not None:
@@ -148,7 +181,8 @@ def plan(sources, show, kind, season, start, label="", numbers=None, counts=None
             item.problem = f"two files would be S{item.season:02}E{twice:02}"
         elif folders.names(folder).get((name + ext).lower()):
             item.problem = "new name is taken"
-        taken.update(keys)
+        if not busy:            # a temporary copy must not claim the number
+            taken.update(keys)
         item.extras = [(os.path.join(os.path.dirname(source), n), os.path.join(folder, name + rest))
                        for n, rest in fixes.companions(source, folders)]
         items.append(item)
@@ -164,10 +198,14 @@ def transfer(source, target, move):
         return
     part = target + ".part"
     try:
+        before = stamp(source)
         shutil.copyfile(source, part)
         # Before deleting an original, read the copy back and compare.
         good = filecmp.cmp(source, part, shallow=False) if move else \
             os.path.getsize(source) == os.path.getsize(part)
+        if stamp(source) != before:
+            raise OSError(0, "the file changed while it was being copied: import it again "
+                             "when it is finished")
         if not good:
             raise OSError(0, "the copy does not match the original")
         os.rename(part, target)
@@ -195,6 +233,9 @@ def run(items, move, log=lambda item, error: None, progress=lambda text: None):
                      f"{os.path.basename(item.source)}")
             error = ""
             try:
+                busy = being_written(item.source)     # the preview may be old
+                if busy:
+                    raise OSError(0, busy)
                 missing, parent = [], os.path.dirname(item.target)
                 while not os.path.isdir(parent):
                     missing.append(parent)

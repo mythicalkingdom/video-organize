@@ -108,6 +108,11 @@ standard episode titles are filled in from [TVmaze](https://www.tvmaze.com)
 you do not want to keep the originals. A highlighted row deserves a second look:
 DVD episode order often differs from broadcast order.
 
+A file that is still being recorded or converted is not imported. It shows as
+"still being written" if it changed in the last minute or has a temporary file
+beside it (such as `name.tmp.mkv`), and is checked again every few seconds. A
+`.tmp` file left over from a job that failed has to be deleted first.
+
 A file holding two episodes is recognised from a name like `S01E01-E02`;
 otherwise select it and use **Episodes in file...**.
 

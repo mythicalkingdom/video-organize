@@ -170,6 +170,7 @@ class MovieWindow(tk.Toplevel):
             self.tree.insert("", "end", iid=str(i), tags=("blocked",) if item.problem or not library else (),
                              values=(os.path.basename(item.source), str(entry.film or ""), target, said))
         self.tree.selection_set([row for row in keep if self.tree.exists(row)])
+        self.recheck(any(item.problem.startswith(importer.BUSY) for item, _ in self.planned))
         ready = self.ready()
         self.text.configure(text="Add movie files. Each gets a folder of its own, named from the film."
                             if not self.entries else
@@ -178,6 +179,23 @@ class MovieWindow(tk.Toplevel):
         word = "Move" if self.move.get() else "Copy"
         self.go_button.configure(text=f"{word} {len(ready)} movie{'' if len(ready) == 1 else 's'}",
                                  state="normal" if ready and not self.app.busy else "disabled")
+
+    def recheck(self, waiting):
+        """Look again in a while if a file is unfinished."""
+        if getattr(self, "timer", None):
+            self.after_cancel(self.timer)
+        self.timer = self.after(15000, self.look_again) if waiting else None
+
+    def look_again(self):
+        self.timer = None
+        if self.app.busy:
+            self.recheck(True)
+        else:
+            self.refresh()
+
+    def destroy(self):
+        self.recheck(False)
+        super().destroy()
 
     def ready(self):
         if self.library.get() not in self.libraries:
